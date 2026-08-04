@@ -6,7 +6,7 @@ import { createServer as createViteServer } from "vite";
 dotenv.config({ path: ".env.local" });
 dotenv.config();
 
-import { db } from "./server/db.js";
+import { db } from "./server/db";
 
 export const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
