@@ -8,16 +8,15 @@ dotenv.config();
 
 import { db } from "./server/db.js";
 
-async function startServer() {
-  const app = express();
-  const PORT = 3000;
+export const app = express();
+const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
 
-  // Middleware to parse JSON
-  app.use(express.json());
+// Middleware to parse JSON
+app.use(express.json());
 
-  // API ROUTES
+// API ROUTES
 
-  // USER AUTHENTICATION & PROFILE
+// USER AUTHENTICATION & PROFILE
 
   // Signup
   app.post("/api/auth/signup", async (req, res) => {
@@ -329,24 +328,26 @@ async function startServer() {
     }
   });
 
-  // Vite integration
-  if (process.env.NODE_ENV !== "production") {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
+// Vite integration & Static serving
+if (process.env.NODE_ENV !== "production") {
+  createViteServer({
+    server: { middlewareMode: true },
+    appType: "spa",
+  }).then((vite) => {
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
-  }
+  });
+} else if (!process.env.VERCEL) {
+  const distPath = path.join(process.cwd(), "dist");
+  app.use(express.static(distPath));
+  app.get("*", (req, res) => {
+    res.sendFile(path.join(distPath, "index.html"));
+  });
+}
 
+if (!process.env.VERCEL) {
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[Pulso Backend] Server running at http://localhost:${PORT}`);
   });
 }
 
-startServer();
+export default app;

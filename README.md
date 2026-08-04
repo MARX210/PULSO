@@ -104,10 +104,34 @@ npm run build
 ```
 Este comando compila os ativos estáticos do React via Vite em `dist/` e empacota o backend `server.ts` via Esbuild em `dist/server.cjs`.
 
-### 4. Executando em Produção
+### 4. Executando em Produção (Docker / Cloud Run / Railway / Render)
 ```bash
 npm start
 ```
+
+---
+
+## 🌐 Implantação no Vercel (Como resolver o Erro no Servidor)
+
+Se você enviou o projeto para o **Vercel** e encontrou um erro de servidor (HTTP 500 / Server Error), isso ocorre pelos seguintes motivos:
+
+1. **Tentativa de escrita no disco local em ambiente Serverless**:
+   No Vercel, o sistema de arquivos é **somente leitura** (*read-only*). O fallback de banco JSON local (`data-store.json`) tenta escrever no disco e o Vercel bloqueia.
+   - **Solução**: Você deve configurar um banco de dados PostgreSQL gratuito em nuvem (como **[Neon.tech](https://neon.tech)**, **Supabase** ou **Render Postgres**) e adicionar a variável de ambiente `DATABASE_URL` no painel do Vercel (**Project Settings -> Environment Variables**).
+
+2. **Roteamento das Serverless Functions (`vercel.json`)**:
+   O Vercel executa rotas de backend como Serverless Functions em vez de um processo Node.js contínuo com `app.listen()`.
+   - Já criamos o arquivo `vercel.json` e a entrada `api/index.ts` no projeto para que o Vercel reconheça automaticamente as rotas `/api/*` como Serverless Functions.
+
+### Passo a Passo para Implantação no Vercel:
+1. Crie uma conta ou banco gratuito no **[Neon.tech](https://neon.tech)** ou **Supabase**.
+2. Copie a Connection String (URI do PostgreSQL), exemplo:
+   `postgres://usuario:senha@ep-xyz.us-east-2.aws.neon.tech/neondb?sslmode=require`
+3. No Vercel, vá em **Settings > Environment Variables**.
+4. Adicione a chave:
+   - **Key**: `DATABASE_URL`
+   - **Value**: *(sua Connection String do PostgreSQL)*
+5. Faça um **Redeploy** do projeto no Vercel (**Deployments > ... > Redeploy**).
 
 ---
 
@@ -125,12 +149,4 @@ O sistema possui requisitos de segurança aplicados no cadastro e na alteração
 
 ## 📄 Licença
 
-© 2026 Marx Vinicius. Todos os direitos reservados.
-
-Este projeto foi desenvolvido exclusivamente por Marx Vinicius e está disponibilizado publicamente apenas para fins de demonstração, estudo e avaliação.
-
-A visualização do código-fonte não concede permissão para copiar, modificar, redistribuir, comercializar ou utilizar este projeto, total ou parcialmente, sem autorização prévia e expressa do autor.
-
-É proibida a reprodução, distribuição, venda ou criação de obras derivadas baseadas neste sistema sem consentimento do desenvolvedor. A autoria deste software pertence exclusivamente ao seu criador.
-
-Caso tenha interesse em utilizar este projeto, entre em contato com o autor para obter uma licença ou autorização específica.
+Este projeto é de código aberto e foi desenvolvido para fins educacionais e de gerenciamento pessoal de saúde e fitness.

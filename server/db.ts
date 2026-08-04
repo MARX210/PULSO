@@ -65,26 +65,48 @@ export interface UserRecord {
 
 const JSON_DB_PATH = path.join(process.cwd(), "data-store.json");
 
+let memoryCacheDb: any = null;
+
 // Helper to check and load JSON DB
 function loadJsonDb() {
-  if (!fs.existsSync(JSON_DB_PATH)) {
-    const initialData = {
-      users: [],
-      reminders: [],
-      workouts: [],
-      meals: [],
-      weightLogs: []
-    };
-    fs.writeFileSync(JSON_DB_PATH, JSON.stringify(initialData, null, 2));
-    return initialData;
+  if (memoryCacheDb) return memoryCacheDb;
+  try {
+    if (!fs.existsSync(JSON_DB_PATH)) {
+      const initialData = {
+        users: [],
+        reminders: [],
+        workouts: [],
+        meals: [],
+        weightLogs: []
+      };
+      try {
+        fs.writeFileSync(JSON_DB_PATH, JSON.stringify(initialData, null, 2));
+      } catch (err) {
+        // Read-only filesystem (e.g. Vercel Serverless)
+      }
+      memoryCacheDb = initialData;
+      return initialData;
+    }
+    const loaded = JSON.parse(fs.readFileSync(JSON_DB_PATH, "utf-8"));
+    if (!loaded.users) loaded.users = [];
+    memoryCacheDb = loaded;
+    return loaded;
+  } catch (err) {
+    if (!memoryCacheDb) {
+      memoryCacheDb = { users: [], reminders: [], workouts: [], meals: [], weightLogs: [] };
+    }
+    return memoryCacheDb;
   }
-  const loaded = JSON.parse(fs.readFileSync(JSON_DB_PATH, "utf-8"));
-  if (!loaded.users) loaded.users = [];
-  return loaded;
 }
 
 function saveJsonDb(data: any) {
-  fs.writeFileSync(JSON_DB_PATH, JSON.stringify(data, null, 2));
+  memoryCacheDb = data;
+  try {
+    fs.writeFileSync(JSON_DB_PATH, JSON.stringify(data, null, 2));
+  } catch (err) {
+    // Read-only filesystem warning
+    console.warn("[Pulso DB] Non-fatal: Could not write to disk (read-only filesystem):", err);
+  }
 }
 
 // PostgreSQL setup
