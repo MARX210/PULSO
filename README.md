@@ -125,4 +125,12 @@ O sistema possui requisitos de segurança aplicados no cadastro e na alteração
 
 ## 📄 Licença
 
-Este projeto é de código aberto e foi desenvolvido para fins educacionais e de gerenciamento pessoal de saúde e fitness.
+© 2026 Marx Vinicius. Todos os direitos reservados.
+
+Este projeto foi desenvolvido exclusivamente por Marx Vinicius e está disponibilizado publicamente apenas para fins de demonstração, estudo e avaliação.
+
+A visualização do código-fonte não concede permissão para copiar, modificar, redistribuir, comercializar ou utilizar este projeto, total ou parcialmente, sem autorização prévia e expressa do autor.
+
+É proibida a reprodução, distribuição, venda ou criação de obras derivadas baseadas neste sistema sem consentimento do desenvolvedor. A autoria deste software pertence exclusivamente ao seu criador.
+
+Caso tenha interesse em utilizar este projeto, entre em contato com o autor para obter uma licença ou autorização específica.
