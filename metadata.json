@@ -1,0 +1,6 @@
+{
+  "name": "Pulso",
+  "description": "Plataforma de evolução física com calendário de treinos, diário alimentar, alertas e monitoramento de progresso.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

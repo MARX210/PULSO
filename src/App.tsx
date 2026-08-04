@@ -1,0 +1,1317 @@
+import React, { useState, useEffect } from "react";
+import MotionBackground from "./components/MotionBackground";
+import CalendarSection from "./components/CalendarSection";
+import DashboardView from "./components/DashboardView";
+import WorkoutView from "./components/WorkoutView";
+import NutritionView from "./components/NutritionView";
+import ProgressView from "./components/ProgressView";
+import ProfileView from "./components/ProfileView";
+import { Reminder, Workout, Meal, WeightLog, WorkoutExercise } from "./types";
+import { 
+  LayoutDashboard, 
+  Calendar as CalendarIcon, 
+  Dumbbell, 
+  Apple, 
+  TrendingUp, 
+  Bell, 
+  User, 
+  X, 
+  Check,
+  Menu,
+  Eye,
+  EyeOff,
+  Scale,
+  ArrowRight
+} from "lucide-react";
+import PasswordStrengthIndicator from "./components/PasswordStrengthIndicator";
+import { checkPasswordStrength } from "./lib/passwordUtils";
+
+export default function App() {
+  const [activeView, setActiveView] = useState<string>("dashboard");
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [workouts, setWorkouts] = useState<Workout[]>([]);
+  const [meals, setMeals] = useState<Meal[]>([]);
+  const [weightLogs, setWeightLogs] = useState<WeightLog[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [targetWeight, setTargetWeight] = useState<number>(() => {
+    const saved = localStorage.getItem("pulso_target_weight");
+    return saved ? parseFloat(saved) : 75.0;
+  });
+
+  // Authentication state
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
+    return localStorage.getItem("pulso_logged_in") === "true";
+  });
+
+  // State elements
+  const [checkedInToday, setCheckedInToday] = useState<boolean>(() => {
+    const saved = localStorage.getItem("pulso_checked_in_today");
+    return saved === "true";
+  });
+  const [streakCount, setStreakCount] = useState<number>(() => {
+    const saved = localStorage.getItem("pulso_streak_count");
+    return saved ? parseInt(saved) : 0;
+  });
+  const [isEditingStreak, setIsEditingStreak] = useState(false);
+  const [streakInput, setStreakInput] = useState("");
+  const [profileName, setProfileName] = useState(() => {
+    return localStorage.getItem("pulso_profile_name") || "";
+  });
+  const [profileEmail, setProfileEmail] = useState(() => {
+    return localStorage.getItem("pulso_profile_email") || "";
+  });
+  const [profilePassword, setProfilePassword] = useState(() => {
+    return localStorage.getItem("pulso_profile_password") || "";
+  });
+  const [profileBirthDate, setProfileBirthDate] = useState(() => {
+    return localStorage.getItem("pulso_profile_birth_date") || "";
+  });
+  const [profileHeight, setProfileHeight] = useState<number>(() => {
+    const saved = localStorage.getItem("pulso_profile_height");
+    return saved ? parseInt(saved) : 175;
+  });
+
+  // Auth Modal/Screen inputs
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authShowPassword, setAuthShowPassword] = useState(false);
+  const [authNameInput, setAuthNameInput] = useState("");
+  const [authBirthDateInput, setAuthBirthDateInput] = useState("");
+  const [authHeightInput, setAuthHeightInput] = useState("");
+
+  // Onboarding Trajectory Modal
+  const [showOnboardingModal, setShowOnboardingModal] = useState(false);
+  const [onboardingInitialWeight, setOnboardingInitialWeight] = useState("");
+  const [onboardingTargetWeight, setOnboardingTargetWeight] = useState("");
+  const [onboardingHeight, setOnboardingHeight] = useState("");
+
+  // Toast notifications
+  const [toastText, setToastText] = useState("");
+  const [showToast, setShowToast] = useState(false);
+  let toastTimer: any = null;
+
+  const showToastNotification = (text: string) => {
+    setToastText(text);
+    setShowToast(true);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      setShowToast(false);
+    }, 3400);
+  };
+
+  // Load backend data on startup
+  const fetchAllData = async (userEmailOverride?: string) => {
+    try {
+      const savedEmail = userEmailOverride || profileEmail || localStorage.getItem("pulso_profile_email");
+      const emailParam = savedEmail ? `?userEmail=${encodeURIComponent(savedEmail)}` : "";
+
+      if (savedEmail) {
+        const rProfile = await fetch(`/api/users/profile?email=${encodeURIComponent(savedEmail)}`);
+        if (rProfile.ok) {
+          const u = await rProfile.json();
+          setProfileName(u.name || "");
+          setProfileEmail(u.email || "");
+          setProfileBirthDate(u.birth_date || "");
+          setProfileHeight(u.height || 175);
+          setTargetWeight(u.target_weight || 75.0);
+          setStreakCount(u.streak_count || 0);
+          setCheckedInToday(u.checked_in_today || false);
+        }
+      }
+
+      const rRem = await fetch(`/api/reminders${emailParam}`);
+      if (rRem.ok) setReminders(await rRem.json());
+
+      const rWk = await fetch(`/api/workouts${emailParam}`);
+      if (rWk.ok) setWorkouts(await rWk.json());
+
+      const rMl = await fetch(`/api/meals${emailParam}`);
+      if (rMl.ok) setMeals(await rMl.json());
+
+      const rWt = await fetch(`/api/weight${emailParam}`);
+      if (rWt.ok) setWeightLogs(await rWt.json());
+    } catch (err) {
+      console.error("Error loading full-stack database from express server:", err);
+    }
+  };
+
+  useEffect(() => {
+    fetchAllData();
+    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+      setSidebarOpen(true);
+    }
+  }, [isLoggedIn, profileEmail]);
+
+  // Helper to ensure we always have the active logged-in email
+  const getActiveUserEmail = () => profileEmail || localStorage.getItem("pulso_profile_email") || "";
+
+  // API operations
+  const handleAddReminder = async (date: string, text: string) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch("/api/reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userEmail, date, text })
+      });
+      if (res.ok) {
+        const newRem = await res.json();
+        setReminders([...reminders, newRem]);
+        showToastNotification(`Lembrete criado: "${text}" para dia ${date.split("-")[2]}.`);
+      }
+    } catch (err) {
+      console.error(err);
+      showToastNotification("Erro ao criar lembrete.");
+    }
+  };
+
+  const handleToggleReminder = async (id: number, completed: boolean) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch(`/api/reminders/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userEmail, completed })
+      });
+      if (res.ok) {
+        setReminders(reminders.map(r => r.id === id ? { ...r, completed } : r));
+        showToastNotification(completed ? "Lembrete concluído! ✓" : "Lembrete reaberto.");
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteReminder = async (id: number) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch(`/api/reminders/${id}?userEmail=${encodeURIComponent(userEmail)}`, { method: "DELETE" });
+      if (res.ok) {
+        setReminders(reminders.filter(r => r.id !== id));
+        showToastNotification("Lembrete removido.");
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleSaveWorkout = async (date: string, title: string, notes: string, exercises: WorkoutExercise[]) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch("/api/workouts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userEmail, date, title, notes, exercises })
+      });
+      if (res.ok) {
+        const saved = await res.json();
+        const filtered = workouts.filter(w => w.date !== date);
+        setWorkouts([...filtered, saved]);
+        showToastNotification(`Treino de ${title} gravado no banco.`);
+      }
+    } catch (err) {
+      console.error(err);
+      showToastNotification("Erro ao salvar treino.");
+    }
+  };
+
+  const handleDeleteWorkout = async (id: number) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch(`/api/workouts/${id}?userEmail=${encodeURIComponent(userEmail)}`, { method: "DELETE" });
+      if (res.ok) {
+        setWorkouts(workouts.filter(w => w.id !== id));
+        showToastNotification("Treino removido com sucesso.");
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleAddMeal = async (
+    date: string, 
+    type: string, 
+    description: string, 
+    amount: string, 
+    calories: number, 
+    protein: number, 
+    carbs: number, 
+    fat: number
+  ) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch("/api/meals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userEmail, date, meal_type: type, description, amount, calories, protein, carbs, fat })
+      });
+      if (res.ok) {
+        const newMeal = await res.json();
+        setMeals([...meals, newMeal]);
+        showToastNotification(`${type} adicionado: +${calories} kcal.`);
+      }
+    } catch (err) {
+      console.error(err);
+      showToastNotification("Erro ao adicionar refeição.");
+    }
+  };
+
+  const handleDeleteMeal = async (id: number) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch(`/api/meals/${id}?userEmail=${encodeURIComponent(userEmail)}`, { method: "DELETE" });
+      if (res.ok) {
+        setMeals(meals.filter(m => m.id !== id));
+        showToastNotification("Refeição deletada.");
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleAddWeightLog = async (date: string, weight: number) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      let formattedDateWithTime = date;
+      if (date && !date.includes(" ") && !date.includes("T")) {
+        const now = new Date();
+        const hours = String(now.getHours()).padStart(2, '0');
+        const minutes = String(now.getMinutes()).padStart(2, '0');
+        formattedDateWithTime = `${date} ${hours}:${minutes}`;
+      }
+
+      const res = await fetch("/api/weight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userEmail, date: formattedDateWithTime, weight })
+      });
+      if (res.ok) {
+        const newLog = await res.json();
+        const filtered = weightLogs.filter(w => w.id !== newLog.id);
+        const updated = [...filtered, newLog].sort((a, b) => a.date.localeCompare(b.date));
+        setWeightLogs(updated);
+        showToastNotification(`Peso de ${weight} kg gravado para o histórico.`);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleUpdateWeightLog = async (id: number, date: string, weight: number) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch(`/api/weight/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userEmail, date, weight })
+      });
+      if (res.ok) {
+        const updatedLog = await res.json();
+        const updated = weightLogs.map(w => w.id === id ? updatedLog : w).sort((a, b) => a.date.localeCompare(b.date));
+        setWeightLogs(updated);
+        showToastNotification("Registro de peso atualizado.");
+      }
+    } catch (err) {
+      console.error(err);
+      showToastNotification("Erro ao atualizar o peso.");
+    }
+  };
+
+  const handleDeleteWeightLog = async (id: number) => {
+    const userEmail = getActiveUserEmail();
+    try {
+      const res = await fetch(`/api/weight/${id}?userEmail=${encodeURIComponent(userEmail)}`, {
+        method: "DELETE"
+      });
+      if (res.ok) {
+        setWeightLogs(weightLogs.filter(w => w.id !== id));
+        showToastNotification("Registro de peso removido.");
+      }
+    } catch (err) {
+      console.error(err);
+      showToastNotification("Erro ao remover o peso.");
+    }
+  };
+
+  const handleCheckinToday = async () => {
+    const userEmail = getActiveUserEmail();
+    if (!checkedInToday) {
+      const nextStreak = streakCount + 1;
+      setCheckedInToday(true);
+      setStreakCount(nextStreak);
+      localStorage.setItem("pulso_checked_in_today", "true");
+      localStorage.setItem("pulso_streak_count", nextStreak.toString());
+
+      if (userEmail) {
+        try {
+          await fetch("/api/users/profile", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              email: userEmail,
+              checkedInToday: true,
+              streakCount: nextStreak
+            })
+          });
+        } catch (e) {
+          console.error(e);
+        }
+      }
+      showToastNotification("Check-in confirmado. +1 dia na sua sequência de treinos!");
+    } else {
+      showToastNotification("Seu check-in de hoje já foi garantido.");
+    }
+  };
+
+  const handleUpdateTargetWeight = async (weight: number) => {
+    const userEmail = getActiveUserEmail();
+    setTargetWeight(weight);
+    localStorage.setItem("pulso_target_weight", weight.toString());
+
+    if (userEmail) {
+      try {
+        await fetch("/api/users/profile", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: userEmail,
+            targetWeight: weight
+          })
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+    showToastNotification(`Objetivo de peso atualizado para ${weight} kg!`);
+  };
+
+  const handleUpdateProfile = async (name: string, email: string, birthDate: string, height: number, password?: string) => {
+    setProfileName(name);
+    setProfileEmail(email);
+    setProfileBirthDate(birthDate);
+    setProfileHeight(height);
+    
+    localStorage.setItem("pulso_profile_name", name);
+    localStorage.setItem("pulso_profile_email", email);
+    localStorage.setItem("pulso_profile_birth_date", birthDate);
+    localStorage.setItem("pulso_profile_height", height.toString());
+
+    if (password) {
+      setProfilePassword(password);
+      localStorage.setItem("pulso_profile_password", password);
+    }
+
+    try {
+      const res = await fetch("/api/users/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: profileEmail || email,
+          name,
+          birthDate,
+          height,
+          password: password || undefined
+        })
+      });
+      if (res.ok) {
+        showToastNotification("Perfil salvo no banco de dados com sucesso!");
+      } else {
+        const data = await res.json();
+        showToastNotification(data.error || "Erro ao salvar perfil no banco.");
+      }
+    } catch (e) {
+      console.error(e);
+      showToastNotification("Erro ao conectar com o banco de dados.");
+    }
+  };
+
+  const handleLogout = () => {
+    // Clear account & weight information from localStorage
+    localStorage.removeItem("pulso_logged_in");
+    localStorage.removeItem("pulso_profile_name");
+    localStorage.removeItem("pulso_profile_email");
+    localStorage.removeItem("pulso_profile_password");
+    localStorage.removeItem("pulso_profile_birth_date");
+    localStorage.removeItem("pulso_profile_height");
+    localStorage.removeItem("pulso_checked_in_today");
+    localStorage.removeItem("pulso_streak_count");
+
+    // Reset local states to default empty values
+    setProfileName("");
+    setProfileEmail("");
+    setProfilePassword("");
+    setProfileBirthDate("");
+    setProfileHeight(175);
+    setCheckedInToday(false);
+    setStreakCount(0);
+    setIsLoggedIn(false);
+
+    // Reset data states so no data bleeds into next session
+    setReminders([]);
+    setWorkouts([]);
+    setMeals([]);
+    setWeightLogs([]);
+
+    // Reset auth input fields
+    setAuthEmail("");
+    setAuthPassword("");
+    setAuthNameInput("");
+    setAuthBirthDateInput("");
+    setAuthHeightInput("");
+
+    // Redirect to Dashboard view
+    setActiveView("dashboard");
+    showToastNotification("Sessão encerrada com sucesso.");
+  };
+
+  const handleDeleteAccount = async () => {
+    if (profileEmail) {
+      try {
+        await fetch(`/api/users/account?email=${encodeURIComponent(profileEmail)}`, {
+          method: "DELETE"
+        });
+      } catch (e) {
+        console.error("Erro ao excluir conta no backend:", e);
+      }
+    }
+
+    // Clear all local storage
+    localStorage.clear();
+
+    // Reset all application state
+    setProfileName("");
+    setProfileEmail("");
+    setProfilePassword("");
+    setProfileBirthDate("");
+    setProfileHeight(175);
+    setTargetWeight(75.0);
+    setStreakCount(0);
+    setCheckedInToday(false);
+    setIsLoggedIn(false);
+
+    // Reset data states
+    setReminders([]);
+    setWorkouts([]);
+    setMeals([]);
+    setWeightLogs([]);
+
+    // Reset auth input fields
+    setAuthEmail("");
+    setAuthPassword("");
+    setAuthNameInput("");
+    setAuthBirthDateInput("");
+    setAuthHeightInput("");
+    setAuthMode("signup");
+
+    setActiveView("painel");
+    showToastNotification("Sua conta e dados foram excluídos com sucesso. Iniciando do zero!");
+  };
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (authMode === "signup") {
+      if (!authNameInput || !authEmail || !authPassword || !authBirthDateInput || !authHeightInput) {
+        showToastNotification("Por favor, preencha todos os campos do cadastro.");
+        return;
+      }
+
+      const pwdCheck = checkPasswordStrength(authPassword, authBirthDateInput);
+      if (!pwdCheck.isValid) {
+        if (!pwdCheck.hasTwoNumbers) {
+          showToastNotification("A senha deve conter pelo menos 2 números.");
+          return;
+        }
+        if (!pwdCheck.hasSpecialChar) {
+          showToastNotification("A senha deve conter pelo menos 1 caractere especial (!@#$...).");
+          return;
+        }
+        if (!pwdCheck.notBirthDate) {
+          showToastNotification("A senha não pode conter sua data de nascimento ou ano!");
+          return;
+        }
+      }
+
+      try {
+        const res = await fetch("/api/auth/signup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: authNameInput,
+            email: authEmail,
+            password: authPassword,
+            birthDate: authBirthDateInput,
+            height: authHeightInput
+          })
+        });
+
+        const data = await res.json();
+
+        if (res.ok) {
+          setProfileName(data.name);
+          setProfileEmail(data.email);
+          setProfilePassword(authPassword);
+          setProfileBirthDate(data.birth_date || authBirthDateInput);
+          setProfileHeight(data.height || parseInt(authHeightInput));
+          setTargetWeight(data.target_weight || 75.0);
+          setStreakCount(data.streak_count || 0);
+          setCheckedInToday(data.checked_in_today || false);
+
+          localStorage.setItem("pulso_profile_name", data.name);
+          localStorage.setItem("pulso_profile_email", data.email);
+          localStorage.setItem("pulso_profile_password", authPassword);
+          localStorage.setItem("pulso_profile_birth_date", data.birth_date || authBirthDateInput);
+          localStorage.setItem("pulso_profile_height", (data.height || authHeightInput).toString());
+          localStorage.setItem("pulso_logged_in", "true");
+          setIsLoggedIn(true);
+
+          fetchAllData(data.email);
+
+          // Prompt user immediately to set their trajectory & weights
+          setShowOnboardingModal(true);
+          setOnboardingInitialWeight("");
+          setOnboardingTargetWeight("");
+          setOnboardingHeight((data.height || authHeightInput || "").toString());
+          setActiveView("progresso");
+
+          showToastNotification("Conta criada! Defina agora seu peso inicial e sua meta de trajetória.");
+        } else {
+          showToastNotification(data.error || "Erro ao realizar cadastro.");
+        }
+      } catch (err) {
+        console.error(err);
+        showToastNotification("Erro ao conectar com o servidor.");
+      }
+    } else {
+      if (!authEmail || !authPassword) {
+        showToastNotification("Preencha e-mail e senha para entrar.");
+        return;
+      }
+
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: authEmail,
+            password: authPassword
+          })
+        });
+
+        const data = await res.json();
+
+        if (res.ok) {
+          setProfileName(data.name);
+          setProfileEmail(data.email);
+          setProfilePassword(authPassword);
+          setProfileBirthDate(data.birth_date || "");
+          setProfileHeight(data.height || 175);
+          setTargetWeight(data.target_weight || 75.0);
+          setStreakCount(data.streak_count || 0);
+          setCheckedInToday(data.checked_in_today || false);
+
+          localStorage.setItem("pulso_profile_name", data.name);
+          localStorage.setItem("pulso_profile_email", data.email);
+          localStorage.setItem("pulso_profile_password", authPassword);
+          localStorage.setItem("pulso_profile_birth_date", data.birth_date || "");
+          localStorage.setItem("pulso_profile_height", (data.height || 175).toString());
+          localStorage.setItem("pulso_logged_in", "true");
+          setIsLoggedIn(true);
+
+          fetchAllData(data.email);
+
+          showToastNotification(`Bem-vindo de volta, ${data.name}!`);
+        } else {
+          showToastNotification(data.error || "E-mail ou senha incorretos.");
+        }
+      } catch (err) {
+        console.error(err);
+        showToastNotification("Erro ao conectar com o servidor.");
+      }
+    }
+  };
+
+  const handleCompleteOnboarding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onboardingInitialWeight.trim() || !onboardingTargetWeight.trim()) {
+      showToastNotification("Por favor, digite seu peso atual/inicial e sua meta de peso.");
+      return;
+    }
+
+    const initWt = parseFloat(onboardingInitialWeight);
+    const targetWt = parseFloat(onboardingTargetWeight);
+    const heightVal = parseInt(onboardingHeight, 10);
+
+    if (isNaN(initWt) || initWt <= 0 || isNaN(targetWt) || targetWt <= 0) {
+      showToastNotification("Por favor, digite números válidos para os pesos.");
+      return;
+    }
+
+    try {
+      const hVal = isNaN(heightVal) || heightVal <= 0 ? profileHeight : heightVal;
+      await handleUpdateProfile(
+        profileName, 
+        profileEmail, 
+        profilePassword || "123456", 
+        profileBirthDate, 
+        hVal
+      );
+      await handleUpdateTargetWeight(targetWt);
+
+      const now = new Date();
+      const year = now.getFullYear();
+      const month = String(now.getMonth() + 1).padStart(2, '0');
+      const day = String(now.getDate()).padStart(2, '0');
+      const hours = String(now.getHours()).padStart(2, '0');
+      const minutes = String(now.getMinutes()).padStart(2, '0');
+      const todayStrWithTime = `${year}-${month}-${day} ${hours}:${minutes}`;
+
+      await handleAddWeightLog(todayStrWithTime, initWt);
+
+      setShowOnboardingModal(false);
+      setActiveView("progresso");
+      showToastNotification("Trajetória e pesos inicial e meta registrados com sucesso!");
+    } catch (err) {
+      console.error(err);
+      showToastNotification("Erro ao registrar trajetória.");
+    }
+  };
+
+  const viewNames: Record<string, string> = {
+    dashboard: "Visão geral",
+    calendar: "Calendário",
+    treino: "Meus treinos",
+    nutricao: "Alimentação",
+    progresso: "Meu progresso",
+    perfil: "Meu perfil"
+  };
+
+  return (
+    <div className="relative min-h-screen">
+      
+      {/* Interactive canvas particle simulation */}
+      <MotionBackground />
+
+      {!isLoggedIn ? (
+        <div className="min-h-screen flex justify-center items-center p-4 relative z-10 animate-fade">
+          <div className="glass w-full max-w-sm rounded-[27px] p-8 border border-line relative shadow-2xl">
+            <div className="text-center mb-6">
+              <div className="brand-mark w-12 h-12 rounded-none bg-lime text-black font-serif italic font-bold flex items-center justify-center text-2xl mx-auto shadow-[0_0_20px_rgba(186,255,74,0.4)] mb-3">
+                p
+              </div>
+              <h1 className="font-sans text-2xl font-extrabold tracking-tight text-white uppercase">PULSO</h1>
+              <p className="text-[9px] tracking-[3px] text-muted font-mono uppercase mt-1">MOVE WITH PURPOSE</p>
+            </div>
+
+            <div className="border-b border-line pb-3 mb-5 text-center">
+              <span className="text-muted text-[10px] font-mono uppercase tracking-widest">
+                {authMode === "signup" ? "SEU PRIMEIRO PASSO" : "BEM-CONECTADO"}
+              </span>
+              <h2 className="text-lg font-serif italic text-white font-bold mt-1">
+                {authMode === "signup" ? "Comece seu próximo nível." : "Entre no seu pulso."}
+              </h2>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="space-y-4 text-left">
+              {authMode === "signup" && (
+                <>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted block mb-1">Nome completo</label>
+                    <input
+                      type="text"
+                      placeholder="Como podemos te chamar?"
+                      value={authNameInput}
+                      onChange={(e) => setAuthNameInput(e.target.value)}
+                      className="w-full bg-black/25 border border-line rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted block mb-1">Data de Nascimento</label>
+                    <input
+                      type="date"
+                      value={authBirthDateInput}
+                      onChange={(e) => setAuthBirthDateInput(e.target.value)}
+                      className="w-full bg-black/25 border border-line rounded-xl px-3 py-2 text-xs text-[#00FF41] outline-none focus:border-lime font-mono"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-muted block mb-1">Altura (cm)</label>
+                    <input
+                      type="number"
+                      min="50"
+                      max="250"
+                      placeholder="Ex: 175"
+                      value={authHeightInput}
+                      onChange={(e) => setAuthHeightInput(e.target.value)}
+                      className="w-full bg-black/25 border border-line rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime font-mono"
+                      required
+                    />
+                  </div>
+                </>
+              )}
+              <div>
+                <label className="text-[10px] font-bold text-muted block mb-1">E-mail</label>
+                <input
+                  type="email"
+                  placeholder="voce@email.com"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  className="w-full bg-black/25 border border-line rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-muted block mb-1">Senha</label>
+                <div className="relative">
+                  <input
+                    type={authShowPassword ? "text" : "password"}
+                    placeholder="••••••••"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    className="w-full bg-black/25 border border-line rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime pr-10"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setAuthShowPassword(!authShowPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-white transition cursor-pointer p-1"
+                    title={authShowPassword ? "Ocultar senha" : "Mostrar senha"}
+                  >
+                    {authShowPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+
+                {authMode === "signup" && (
+                  <PasswordStrengthIndicator 
+                    password={authPassword} 
+                    birthDate={authBirthDateInput} 
+                  />
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="w-full bg-[#00FF41] text-black font-extrabold py-2.5 rounded-xl text-xs hover:bg-lime transition uppercase tracking-wider font-mono"
+              >
+                {authMode === "signup" ? "Criar minha conta" : "Entrar na plataforma"}
+              </button>
+            </form>
+
+            <p className="text-center text-muted text-[10px] mt-5">
+              {authMode === "signup" ? "Já faz parte?" : "Ainda não faz parte?"}{" "}
+              <button 
+                type="button"
+                onClick={() => setAuthMode(authMode === "login" ? "signup" : "login")}
+                className="text-lime font-bold hover:underline font-mono uppercase text-[9px]"
+              >
+                {authMode === "signup" ? "Fazer login" : "Criar minha conta"}
+              </button>
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className={`app relative z-10 transition-all duration-300 ${sidebarOpen ? "sidebar-active" : ""}`}>
+        
+        {/* RESPONSIVE TOGGLEABLE SIDEBAR */}
+        <aside 
+          id="sidebar-panel" 
+          className={`sidebar glass fixed inset-y-0 left-0 z-40 flex flex-col transition-transform duration-300 ease-in-out ${
+            sidebarOpen ? "translate-x-0" : "-translate-x-full"
+          }`}
+        >
+          <div className="brand flex justify-between items-center w-full">
+            <div className="flex items-center gap-3">
+              <div className="brand-mark">p</div>
+              <div>
+                <span className="font-sans text-lg font-extrabold tracking-tight">PULSO</span>
+                <small className="block text-[8px] tracking-[2px] text-muted font-mono">MOVE WITH PURPOSE</small>
+              </div>
+            </div>
+            {/* Close button for mobile */}
+            <button 
+              onClick={() => setSidebarOpen(false)}
+              className="lg:hidden p-1 text-muted hover:text-[#00FF41] hover:bg-white/5 transition"
+              aria-label="Fechar menu"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="menu-label mb-2">Seu espaço</div>
+          
+          <nav className="nav flex flex-col gap-1" aria-label="Navegação principal">
+            <button 
+              onClick={() => {
+                setActiveView("dashboard");
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className={`nav-btn ${activeView === "dashboard" ? "active" : ""}`}
+            >
+              <LayoutDashboard className="nav-icon" /> Visão geral
+            </button>
+            <button 
+              onClick={() => {
+                setActiveView("calendar");
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className={`nav-btn ${activeView === "calendar" ? "active" : ""}`}
+            >
+              <CalendarIcon className="nav-icon" /> Calendário Solo
+            </button>
+            <button 
+              onClick={() => {
+                setActiveView("treino");
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className={`nav-btn ${activeView === "treino" ? "active" : ""}`}
+            >
+              <Dumbbell className="nav-icon" /> Meus treinos
+            </button>
+            <button 
+              onClick={() => {
+                setActiveView("nutricao");
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className={`nav-btn ${activeView === "nutricao" ? "active" : ""}`}
+            >
+              <Apple className="nav-icon" /> Alimentação
+            </button>
+            <button 
+              onClick={() => {
+                setActiveView("progresso");
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className={`nav-btn ${activeView === "progresso" ? "active" : ""}`}
+            >
+              <TrendingUp className="nav-icon" /> Meu progresso
+            </button>
+          </nav>
+
+          <div className="side-bottom mt-auto pt-4 space-y-4">
+            <div className="streak-card p-4 rounded-xl bg-lime/5 border border-lime/30 space-y-2">
+              {isEditingStreak ? (
+                <form 
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const val = parseInt(streakInput);
+                    if (!isNaN(val) && val >= 0) {
+                      setStreakCount(val);
+                      localStorage.setItem("pulso_streak_count", val.toString());
+                      setIsEditingStreak(false);
+                      showToastNotification("Sequência de check-in atualizada!");
+                    } else {
+                      showToastNotification("Valor inválido.");
+                    }
+                  }}
+                  className="space-y-2 font-mono text-xs text-left"
+                >
+                  <div className="flex justify-between items-center">
+                    <span className="text-[9px] uppercase tracking-wider text-lime/80 font-bold">Editar Sequência</span>
+                    <button 
+                      type="button" 
+                      onClick={() => setIsEditingStreak(false)} 
+                      className="text-[9px] text-muted hover:text-white uppercase font-bold"
+                    >
+                      [CANCELAR]
+                    </button>
+                  </div>
+                  
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-muted uppercase block">Dias seguidos:</label>
+                    <input 
+                      type="number"
+                      min="0"
+                      value={streakInput}
+                      onChange={(e) => setStreakInput(e.target.value)}
+                      className="bg-black border border-line text-white px-2 py-1 w-full outline-none focus:border-lime text-xs font-mono"
+                      required
+                    />
+                  </div>
+
+                  <div className="space-y-1 pt-1">
+                    <label className="text-[10px] text-muted uppercase block flex items-center gap-2 cursor-pointer select-none">
+                      <input 
+                        type="checkbox"
+                        checked={checkedInToday}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setCheckedInToday(checked);
+                          localStorage.setItem("pulso_checked_in_today", checked ? "true" : "false");
+                        }}
+                        className="rounded bg-black border-line text-lime focus:ring-lime"
+                      />
+                      <span>Treino feito hoje</span>
+                    </label>
+                  </div>
+
+                  <button 
+                    type="submit" 
+                    className="w-full bg-[#00FF41] hover:bg-white text-black font-bold uppercase text-[9px] py-1.5 transition"
+                  >
+                    SALVAR
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <div className="flex justify-between items-center">
+                    <p className="font-mono text-[9px] uppercase tracking-wider text-lime/80 font-bold">Sequência atual</p>
+                    <button 
+                      type="button" 
+                      onClick={() => {
+                        setStreakInput(streakCount.toString());
+                        setIsEditingStreak(true);
+                      }}
+                      className="text-[9px] font-mono text-lime hover:underline uppercase font-bold"
+                    >
+                      [EDITAR]
+                    </button>
+                  </div>
+                  <div className="streak-number text-3xl font-black italic text-lime tracking-tighter uppercase mt-1">
+                    {streakCount.toString().padStart(2, "0")} <span className="text-xs font-bold tracking-normal not-italic text-white">dias</span>
+                  </div>
+                  
+                  {/* Today check-in status */}
+                  <div className="mt-2 pt-2 border-t border-line/20 flex justify-between items-center text-left">
+                    <span className="text-[9px] font-mono text-muted uppercase">Hoje:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newChecked = !checkedInToday;
+                        setCheckedInToday(newChecked);
+                        localStorage.setItem("pulso_checked_in_today", newChecked ? "true" : "false");
+                        if (newChecked) {
+                          const nextStreak = streakCount + 1;
+                          setStreakCount(nextStreak);
+                          localStorage.setItem("pulso_streak_count", nextStreak.toString());
+                          showToastNotification("Check-in confirmado!");
+                        } else {
+                          const nextStreak = Math.max(0, streakCount - 1);
+                          setStreakCount(nextStreak);
+                          localStorage.setItem("pulso_streak_count", nextStreak.toString());
+                          showToastNotification("Check-in desfeito.");
+                        }
+                      }}
+                      className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded transition ${
+                        checkedInToday 
+                          ? "bg-[#00FF41]/20 text-[#00FF41] border border-[#00FF41]/30 hover:bg-[#00FF41]/30" 
+                          : "bg-white/5 text-muted border border-line hover:bg-white/10"
+                      }`}
+                    >
+                      {checkedInToday ? "CONCLUÍDO ✓" : "NÃO FEITO"}
+                    </button>
+                  </div>
+
+                  <span className="text-[10px] text-muted block mt-1">Seu melhor ritmo começa hoje.</span>
+                </>
+              )}
+            </div>
+
+            <div 
+              onClick={() => {
+                setActiveView("perfil");
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className="profile border-t border-line pt-3 flex items-center gap-3 cursor-pointer hover:bg-white/5 p-2 -mx-2 transition-all duration-200 select-none"
+              title="Meu perfil"
+            >
+              <div className="avatar w-9 h-9 rounded-none bg-lime text-black font-black flex items-center justify-center text-xs">
+                {profileName.split(" ").map(n => n[0]).join("").toUpperCase()}
+              </div>
+              <div>
+                <b className="text-white text-xs block font-bold uppercase tracking-wide">{profileName}</b>
+                <span className="text-muted text-[10px] block mt-0.5">Plano Pro · {checkedInToday ? "5/5" : "4/5"} treinos</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* Mobile Sidebar Backdrop overlay */}
+        {sidebarOpen && (
+          <div 
+            className="fixed inset-0 bg-black/75 z-30 lg:hidden"
+            onClick={() => setSidebarOpen(false)}
+          />
+        )}
+
+        {/* MAIN BODY PANELS */}
+        <main className="flex-1">
+          
+          {/* RESPONSIVE MOBILE NAVIGATION BAR */}
+          <div className="mobile-bar lg:hidden flex justify-between items-center mb-6">
+            <div className="brand flex items-center gap-2">
+              <button 
+                onClick={() => setSidebarOpen(!sidebarOpen)}
+                className="p-1.5 border border-line bg-[#111111] text-white hover:text-[#00FF41] hover:border-[#00FF41]/40 transition rounded-none mr-1"
+                aria-label="Menu"
+              >
+                <Menu className="w-5 h-5 stroke-[2.5]" />
+              </button>
+              <div 
+                onClick={() => setActiveView("dashboard")}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActiveView("dashboard");
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                className="brand-mark w-8 h-8 rounded-none bg-lime text-black font-serif italic font-bold flex items-center justify-center text-lg shadow-[0_0_15px_rgba(186,255,74,0.35)] cursor-pointer hover:scale-105 active:scale-95 transition-all duration-200 focus:outline-none focus:ring-1 focus:ring-[#00FF41]"
+                title="Ir para o Início"
+              >
+                p
+              </div>
+              <div 
+                onClick={() => setActiveView("dashboard")}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActiveView("dashboard");
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                className="cursor-pointer hover:opacity-80 active:scale-98 transition-all duration-200 select-none focus:outline-none text-left"
+                title="Ir para o Início"
+              >
+                <span className="font-bold text-md text-white font-sans block hover:text-[#00FF41] transition-colors">PULSO</span>
+                <small className="block text-[8px] text-muted tracking-widest font-mono">MOVE</small>
+              </div>
+            </div>
+
+            <button 
+              onClick={() => {
+                setActiveView("perfil");
+              }}
+              className={`flex items-center gap-2 px-3 py-1.5 border transition rounded-none font-bold text-xs ${
+                activeView === "perfil" 
+                  ? "border-lime text-lime bg-lime/10" 
+                  : "border-line bg-black/20 text-white hover:border-[#00FF41]/40 hover:text-[#00FF41]"
+              }`}
+              title="Minha Conta / Perfil"
+            >
+              <div className="avatar w-5 h-5 rounded-none bg-lime text-black font-black flex items-center justify-center text-[9px]">
+                {profileName.split(" ").map(n => n[0]).join("").toUpperCase()}
+              </div>
+              <span className="text-[10px] tracking-wider uppercase font-mono">Conta</span>
+            </button>
+          </div>
+
+          {/* HEADER TOPBAR */}
+          <header className="topbar hidden lg:flex justify-between items-center mb-6">
+            <div className="breadcrumb flex items-center gap-3 text-muted font-mono text-[10px] uppercase tracking-widest">
+              <button 
+                onClick={() => setSidebarOpen(!sidebarOpen)}
+                className="p-1.5 border border-line bg-black/40 text-white hover:text-[#00FF41] hover:border-[#00FF41]/40 transition rounded-none"
+                title="Alternar Menu"
+                aria-label="Alternar Menu"
+              >
+                <Menu className="w-4 h-4 stroke-[2.5]" />
+              </button>
+              <span>
+                PULSO / <b className="text-white font-semibold">{viewNames[activeView]}</b>
+              </span>
+            </div>
+
+            <div className="top-actions flex items-center gap-3">
+              <button 
+                onClick={() => {
+                  const pending = reminders.filter(r => !r.completed);
+                  if (pending.length > 0) {
+                    showToastNotification(`Você possui ${pending.length} lembrete(s) ativos pendentes.`);
+                  } else {
+                    showToastNotification("Tudo limpo! Nenhum alerta pendente.");
+                  }
+                }}
+                className="icon-button w-9 h-9 rounded-none border border-line bg-black/20 text-white flex items-center justify-center hover:text-lime transition"
+                aria-label="Notificações"
+              >
+                <Bell className="w-4 h-4" />
+              </button>
+              
+              <button 
+                onClick={() => setActiveView("perfil")}
+                className={`user-button border px-3 py-1.5 rounded-none text-xs font-bold flex items-center gap-2 transition ${
+                  activeView === "perfil"
+                    ? "border-lime bg-lime/10 text-lime"
+                    : "border-line bg-black/20 text-white hover:border-[#00FF41]/40 hover:text-[#00FF41]"
+                }`}
+              >
+                <div className="avatar w-6 h-6 rounded-none bg-lime text-black font-black flex items-center justify-center text-[10px]">
+                  {profileName.split(" ").map(n => n[0]).join("").toUpperCase()}
+                </div>
+                <span>Minha conta</span>
+              </button>
+            </div>
+          </header>
+
+          {/* CORE NAV VIEWS CONTAINER */}
+          <div className="view-content relative z-10">
+            {activeView === "dashboard" && (
+              <DashboardView 
+                reminders={reminders}
+                workouts={workouts}
+                meals={meals}
+                weightLogs={weightLogs}
+                onToggleReminder={handleToggleReminder}
+                onCheckinToday={handleCheckinToday}
+                checkedInToday={checkedInToday}
+                onNavigate={(v) => setActiveView(v)}
+                streakCount={streakCount}
+                targetWeight={targetWeight}
+                onUpdateTargetWeight={handleUpdateTargetWeight}
+              />
+            )}
+
+            {activeView === "calendar" && (
+              <CalendarSection 
+                reminders={reminders}
+                workouts={workouts}
+                meals={meals}
+                onAddReminder={handleAddReminder}
+                onToggleReminder={handleToggleReminder}
+                onDeleteReminder={handleDeleteReminder}
+                onSaveWorkout={handleSaveWorkout}
+                onDeleteWorkout={handleDeleteWorkout}
+                onAddMeal={handleAddMeal}
+                onDeleteMeal={handleDeleteMeal}
+                toast={showToastNotification}
+              />
+            )}
+
+            {activeView === "treino" && (
+              <WorkoutView 
+                workouts={workouts}
+                onSaveWorkout={handleSaveWorkout}
+                onDeleteWorkout={handleDeleteWorkout}
+                toast={showToastNotification}
+              />
+            )}
+
+            {activeView === "nutricao" && (
+              <NutritionView 
+                meals={meals}
+                onAddMeal={handleAddMeal}
+                onDeleteMeal={handleDeleteMeal}
+                toast={showToastNotification}
+              />
+            )}
+
+            {activeView === "progresso" && (
+              <ProgressView 
+                weightLogs={weightLogs}
+                onAddWeightLog={handleAddWeightLog}
+                onUpdateWeightLog={handleUpdateWeightLog}
+                onDeleteWeightLog={handleDeleteWeightLog}
+                toast={showToastNotification}
+                targetWeight={targetWeight}
+                onUpdateTargetWeight={handleUpdateTargetWeight}
+              />
+            )}
+
+            {activeView === "perfil" && (
+              <ProfileView 
+                profileName={profileName}
+                profileEmail={profileEmail}
+                profileBirthDate={profileBirthDate}
+                profileHeight={profileHeight}
+                currentWeight={weightLogs.length > 0 ? [...weightLogs].sort((a,b) => a.date.localeCompare(b.date))[weightLogs.length - 1].weight : 0}
+                onUpdateProfile={handleUpdateProfile}
+                onLogout={handleLogout}
+                onDeleteAccount={handleDeleteAccount}
+                toast={showToastNotification}
+              />
+            )}
+          </div>
+
+        </main>
+      </div>
+      )}
+
+      {/* ONBOARDING TRAJECTORY MODAL */}
+      {showOnboardingModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-fade">
+          <div className="max-w-md w-full glass p-6 md:p-8 border-2 border-[#00FF41]/40 rounded-none shadow-[0_0_60px_rgba(0,255,65,0.2)] space-y-6 animate-scaleUp">
+            <div className="border-b border-line pb-4">
+              <div className="font-mono text-[10px] text-[#00FF41] tracking-widest uppercase font-bold flex items-center gap-2">
+                <Scale className="w-4 h-4 text-[#00FF41]" /> BOAS-VINDAS AO PULSO
+              </div>
+              <h2 className="text-2xl md:text-3xl font-sans font-black uppercase italic tracking-tighter text-white mt-1">
+                Sua Trajetória
+              </h2>
+              <p className="text-xs text-muted uppercase font-mono mt-1">
+                Sua conta foi criada! Defina agora seu peso inicial e sua meta de peso principal.
+              </p>
+            </div>
+
+            <form onSubmit={handleCompleteOnboarding} className="space-y-4 font-mono">
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono text-[#00FF41] uppercase font-bold block">
+                  1. Seu Peso Atual / Inicial (kg)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  placeholder="Ex: 80.0"
+                  value={onboardingInitialWeight}
+                  onChange={(e) => setOnboardingInitialWeight(e.target.value)}
+                  className="w-full bg-[#111111] border border-line rounded-none px-3.5 py-3 text-sm text-white outline-none focus:border-[#00FF41]"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono text-[#00FF41] uppercase font-bold block">
+                  2. Sua Meta de Peso Principal (kg)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  placeholder="Ex: 72.0"
+                  value={onboardingTargetWeight}
+                  onChange={(e) => setOnboardingTargetWeight(e.target.value)}
+                  className="w-full bg-[#111111] border border-line rounded-none px-3.5 py-3 text-sm text-white outline-none focus:border-[#00FF41]"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono text-muted uppercase block">
+                  3. Sua Altura (cm)
+                </label>
+                <input
+                  type="number"
+                  placeholder="Ex: 175"
+                  value={onboardingHeight}
+                  onChange={(e) => setOnboardingHeight(e.target.value)}
+                  className="w-full bg-[#111111] border border-line rounded-none px-3.5 py-3 text-sm text-white outline-none focus:border-[#00FF41]"
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full bg-[#00FF41] hover:bg-white text-black font-black uppercase italic py-4 rounded-none text-xs tracking-wider flex items-center justify-center gap-2 transition cursor-pointer mt-4"
+              >
+                SALVAR TRAJETÓRIA E INICIAR <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TOAST SYSTEM */}
+      <div 
+        className={`fixed z-50 right-6 bottom-6 flex items-center gap-3 max-w-sm p-4 border border-lime/30 rounded-2xl text-white bg-[#0c231b]/95 shadow-[0_30px_90px_rgba(0,0,0,0.42)] backdrop-blur-md text-xs transition-all duration-300
+          ${showToast ? "translate-y-0 opacity-100" : "translate-y-24 opacity-0 pointer-events-none"}
+        `}
+      >
+        <span className="w-5 h-5 rounded-full bg-lime text-black font-extrabold flex items-center justify-center text-[10px] flex-none">✓</span>
+        <span className="leading-relaxed">{toastText}</span>
+      </div>
+
+    </div>
+  );
+}

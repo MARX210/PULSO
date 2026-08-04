@@ -1,11 +1,128 @@
-<div align="center">
+# ⚡ PULSO — Sistema Integrado de Saúde, Treinos e Nutrição
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+O **PULSO** é uma aplicação web Full-Stack moderna de alta performance projetada para o acompanhamento completo da rotina fitness, saúde corporal, alimentação e hábitos diários. O sistema oferece uma experiência fluida, responsiva e focada em resultados, com isolamento total de dados por usuário, autenticação segura e sincronização em tempo real com banco de dados.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## 🎯 Para que Serve?
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+O PULSO foi desenvolvido para centralizar tudo o que um praticante de atividades físicas ou pessoa em busca de qualidade de vida precisa:
 
-</div>
+1. **Monitoramento do Peso e Composição Corporal**: Registre pesagens diárias/periódicas, acompanhe o progresso gráfico em relação à sua meta e veja tendências de evolução.
+2. **Planejamento e Execução de Treinos**: Monte fichas de treino personalizadas por grupo muscular, registre carga, repetições e séries, e utilize o cronômetro de descanso integrado durante as sessões.
+3. **Controle Nutricional e Macros**: Cadastre refeições (Café da Manhã, Almoço, Jantar, Lanches), monitore o consumo diário de calorias, proteínas, carboidratos e gorduras.
+4. **Ofensiva e Constância (Streak)**: Faça o check-in diário para manter sua sequência de treinos ativa e visualize sua constância semanal em gráficos intuitivos.
+5. **Calendário e Lembretes**: Organize compromissos de saúde, suplementação e hidratação com lembretes interativos vinculados ao calendário.
+6. **Gerenciamento de Perfil e Segurança**: Conta de usuário com autenticação criptografada (hash), validação rigorosa de força de senha no cadastro e alteração de dados, com suporte a meta de peso e cálculo de métricas corporais.
+
+---
+
+## ⚙️ Como Funciona?
+
+### 🔄 Arquitetura do Sistema
+
+O PULSO utiliza uma arquitetura **Full-Stack acoplada** (Servidor Express + Vite SPA):
+
+- **Cliente (Frontend)**: Construído em React 19 com TypeScript e Tailwind CSS. Comunica-se com o backend através de chamadas à API REST (`/api/*`).
+- **Servidor (Backend)**: API RESTful rodando em Node.js com Express. Gerencia a autenticação, segurança de senhas, validações e manipulação de dados no banco.
+- **Persistência de Dados Híbrida**:
+  - **PostgreSQL**: Utiliza o driver `pg` para conectar ao banco relacional PostgreSQL (com tabelas de `users`, `reminders`, `workouts`, `workout_exercises`, `meals` e `weight_logs`).
+  - **JSON Fallback**: Caso uma instância de banco relacional não esteja configurada no ambiente local, o sistema ativa automaticamente um mecanismo de fallback para banco de dados JSON local (`db.json`), garantindo que o sistema funcione perfeitamente em qualquer ambiente.
+- **Isolamento por Usuário**: Todos os registros de treinos, refeições, pesos e lembretes são vinculados ao e-mail do usuário autenticado (`user_email`), garantindo privacidade total.
+
+---
+
+## 🛠️ Tecnologias e Linguagens Utilizadas
+
+### **Frontend**
+- **TypeScript (~5.8)**: Tipagem estática para maior confiabilidade e prevenção de erros em tempo de desenvolvimento.
+- **React 19**: Biblioteca UI reativa com React Hooks e componentização modular.
+- **Tailwind CSS v4**: Framework CSS utilitário para estilização responsiva, limpa e de alto padrão visual.
+- **Lucide React**: Biblioteca de ícones vetoriais modernos.
+- **Motion**: Biblioteca para animações fluidas de transição de telas e elementos interativos.
+
+### **Backend & Servidor**
+- **Node.js**: Ambiente de execução JavaScript no servidor.
+- **Express 4**: Framework web leve para criação das rotas da API REST (`/api/users`, `/api/workouts`, `/api/meals`, `/api/weight`, `/api/reminders`).
+- **PostgreSQL (`pg`)**: Cliente de banco de dados SQL relacional.
+- **Crypto (Node.js)**: Utilizado para geração de hashes SHA-256 e salts para armazenamento seguro de senhas.
+
+### **Ferramentas de Build & Desenvolvimento**
+- **Vite 6**: Bundler e servidor de desenvolvimento ultrarrápido.
+- **Esbuild**: Compilador de alto desempenho utilizado para empacotar o servidor backend em um único arquivo CommonJS (`dist/server.cjs`) para produção.
+- **TSX**: Executor TypeScript para ambiente de desenvolvimento backend.
+
+---
+
+## 📂 Estrutura do Projeto
+
+```
+/
+├── server.ts                   # Ponto de entrada do servidor Express e rotas da API REST
+├── server/
+│   └── db.ts                   # Camada de banco de dados (PostgreSQL + Fallback JSON DB)
+├── src/
+│   ├── main.tsx                # Ponto de entrada do React
+│   ├── App.tsx                 # Componente raiz, gerenciador de rotas e estado global
+│   ├── index.css               # Estilos globais e importação do Tailwind CSS
+│   ├── types.ts                # Definições de interfaces e tipos TypeScript
+│   └── components/             # Módulos e visões da aplicação
+│       ├── DashboardView.tsx   # Painel principal com resumo de métricas e gráficos
+│       ├── WorkoutView.tsx     # Gestão de treinos, séries e cronômetro de descanso
+│       ├── NutritionView.tsx   # Controle de refeições e macronutrientes
+│       ├── ProgressView.tsx    # Evolução de peso corporal e metas
+│       ├── CalendarSection.tsx # Calendário e gerenciamento de lembretes
+│       ├── ProfileView.tsx     # Perfil do usuário, troca de senha e configurações
+│       └── PasswordStrengthIndicator.tsx # Indicador visual de força e regras de senha
+├── package.json                # Dependências, scripts de build e execução
+├── tsconfig.json               # Configurações do compilador TypeScript
+└── vite.config.ts              # Configuração do Vite e suporte a React
+```
+
+---
+
+## 🚀 Como Executar o Projeto
+
+### Pré-requisitos
+- Node.js (versão 18 ou superior)
+- npm ou yarn
+
+### 1. Instalação das Dependências
+```bash
+npm install
+```
+
+### 2. Executando em Modo de Desenvolvimento
+```bash
+npm run dev
+```
+O servidor será iniciado na porta `3000` (http://localhost:3000) integrando o backend Express e o frontend Vite em modo HMR.
+
+### 3. Compilação para Produção
+```bash
+npm run build
+```
+Este comando compila os ativos estáticos do React via Vite em `dist/` e empacota o backend `server.ts` via Esbuild em `dist/server.cjs`.
+
+### 4. Executando em Produção
+```bash
+npm start
+```
+
+---
+
+## 🔒 Segurança e Validação de Senha
+
+O sistema possui requisitos de segurança aplicados no cadastro e na alteração de senha:
+- Comprimento mínimo de 8 caracteres.
+- Presença de pelo menos uma letra maiúscula.
+- Presença de pelo menos um número.
+- Presença de pelo menos um caractere especial (ex: `@, #, $, %, !`).
+- Bloqueio de senhas que contenham a data de nascimento do usuário.
+- Armazenamento no banco utilizando Hash com Salt único por usuário.
+
+---
+
+## 📄 Licença
+
+Este projeto é de código aberto e foi desenvolvido para fins educacionais e de gerenciamento pessoal de saúde e fitness.
