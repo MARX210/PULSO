@@ -63,7 +63,9 @@ export interface UserRecord {
   created_at?: Date;
 }
 
-const JSON_DB_PATH = path.join(process.cwd(), "data-store.json");
+const JSON_DB_PATH = process.env.VERCEL
+  ? path.join("/tmp", "data-store.json")
+  : path.join(process.cwd(), "data-store.json");
 
 let memoryCacheDb: any = null;
 
