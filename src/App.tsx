@@ -545,7 +545,16 @@ export default function App() {
           })
         });
 
-        const data = await res.json();
+        let data: any = {};
+        const contentType = res.headers.get("content-type");
+        if (contentType && contentType.includes("application/json")) {
+          data = await res.json();
+        } else {
+          const rawText = await res.text();
+          console.error("Non-JSON signup response:", res.status, rawText);
+          showToastNotification(`Erro no servidor (${res.status}). Verifique a conexão com o banco de dados.`);
+          return;
+        }
 
         if (res.ok) {
           setProfileName(data.name);
@@ -578,9 +587,9 @@ export default function App() {
         } else {
           showToastNotification(data.error || "Erro ao realizar cadastro.");
         }
-      } catch (err) {
-        console.error(err);
-        showToastNotification("Erro ao conectar com o servidor.");
+      } catch (err: any) {
+        console.error("Signup network error:", err);
+        showToastNotification(err?.message ? `Erro de conexão: ${err.message}` : "Erro ao conectar com o servidor.");
       }
     } else {
       if (!authEmail || !authPassword) {
@@ -598,7 +607,16 @@ export default function App() {
           })
         });
 
-        const data = await res.json();
+        let data: any = {};
+        const contentType = res.headers.get("content-type");
+        if (contentType && contentType.includes("application/json")) {
+          data = await res.json();
+        } else {
+          const rawText = await res.text();
+          console.error("Non-JSON login response:", res.status, rawText);
+          showToastNotification(`Erro no servidor (${res.status}). Verifique a conexão com o banco de dados.`);
+          return;
+        }
 
         if (res.ok) {
           setProfileName(data.name);
@@ -624,9 +642,9 @@ export default function App() {
         } else {
           showToastNotification(data.error || "E-mail ou senha incorretos.");
         }
-      } catch (err) {
-        console.error(err);
-        showToastNotification("Erro ao conectar com o servidor.");
+      } catch (err: any) {
+        console.error("Login network error:", err);
+        showToastNotification(err?.message ? `Erro de conexão: ${err.message}` : "Erro ao conectar com o servidor.");
       }
     }
   };
@@ -652,9 +670,9 @@ export default function App() {
       await handleUpdateProfile(
         profileName, 
         profileEmail, 
-        profilePassword || "123456", 
         profileBirthDate, 
-        hVal
+        hVal,
+        profilePassword || "123456"
       );
       await handleUpdateTargetWeight(targetWt);
 
