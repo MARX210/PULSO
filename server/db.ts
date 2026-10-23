@@ -119,16 +119,25 @@ if (databaseUrl) {
   console.log("PostgreSQL DATABASE_URL detected. Setting up Postgres pool...");
   pool = new Pool({
     connectionString: databaseUrl,
+    max: 3, // serverless: poucas conexões por instância
+    connectionTimeoutMillis: 10000,
     ssl: {
       rejectUnauthorized: false // Required for Neon and other hosted postgres instances
     }
   });
+  pool.on("error", (e) => console.error("[Pulso DB] pool error:", e));
+
+  // Guarda as funções originais (as versões "com espera" são definidas mais abaixo)
+  const rawConnect = pool.connect.bind(pool) as any;
+  const rawQuery = pool.query.bind(pool) as any;
 
   // Initialize tables in PostgreSQL automatically
   const initDb = async () => {
+    let client: any;
     try {
       console.log("Initializing PostgreSQL database tables if they do not exist...");
-      await pool!.query(`
+      client = await rawConnect();
+      await client.query(`
         CREATE TABLE IF NOT EXISTS users (
           id SERIAL PRIMARY KEY,
           name VARCHAR(255) NOT NULL,
@@ -204,15 +213,28 @@ if (databaseUrl) {
       console.log("PostgreSQL database tables initialized successfully.");
 
       // Check if weight logs are empty
-      const checkWeight = await pool!.query("SELECT COUNT(*) FROM weight_logs");
+      const checkWeight = await client.query("SELECT COUNT(*) FROM weight_logs");
       if (parseInt(checkWeight.rows[0].count) === 0) {
         console.log("Database initialized clean for weight logs.");
       }
     } catch (err) {
       console.error("Error setting up PostgreSQL database tables:", err);
+    } finally {
+      if (client) client.release();
     }
   };
-  initDb();
+
+  // Em serverless a função pode atender requisições antes das tabelas existirem.
+  // Toda query/connect espera a criação das tabelas terminar.
+  const initPromise = initDb();
+  (pool as any).query = async (...args: any[]) => {
+    await initPromise;
+    return rawQuery(...args);
+  };
+  (pool as any).connect = async (...args: any[]) => {
+    await initPromise;
+    return rawConnect(...args);
+  };
 } else {
   console.log("No DATABASE_URL provided. Operating in JSON File mode for preview.");
   loadJsonDb(); // Seed JSON if not exists
@@ -728,7 +750,7 @@ export const db = {
       const res = await pool.query(
         `INSERT INTO users (name, email, password_hash, birth_date, height, target_weight, streak_count, checked_in_today)
          VALUES ($1, $2, $3, $4, $5, 75.0, 0, FALSE) RETURNING *`,
-        [name, cleanEmail, password_hash, birth_date, height]
+        [name, cleanEmail, password_hash, birth_date || null, height]
       );
       const u = res.rows[0];
       return {
