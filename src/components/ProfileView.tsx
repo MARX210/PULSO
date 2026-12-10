@@ -9,7 +9,7 @@ interface ProfileViewProps {
   profileBirthDate: string;
   profileHeight: number;
   currentWeight: number;
-  onUpdateProfile: (name: string, email: string, birthDate: string, height: number, password?: string) => void;
+  onUpdateProfile: (name: string, email: string, birthDate: string, height: number, password?: string, currentPassword?: string) => Promise<boolean> | void;
   onLogout: () => void;
   onDeleteAccount: () => void;
   toast: (text: string) => void;
@@ -34,6 +34,7 @@ export default function ProfileView({
   
   // Password change states
   const [showPasswordSection, setShowPasswordSection] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
@@ -144,7 +145,7 @@ export default function ProfileView({
 
   const imcInfo = calculateIMCInfo();
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!nameInput.trim()) {
@@ -163,6 +164,14 @@ export default function ProfileView({
 
     // Password handling
     if (showPasswordSection && newPassword) {
+      if (!currentPassword) {
+        toast("Digite sua senha atual para trocar a senha.");
+        return;
+      }
+      if (newPassword.length < 6) {
+        toast("A nova senha deve ter pelo menos 6 caracteres.");
+        return;
+      }
       if (newPassword !== confirmPassword) {
         toast("As senhas digitadas não coincidem.");
         return;
@@ -185,18 +194,23 @@ export default function ProfileView({
       }
     }
 
-    onUpdateProfile(
+    const changingPassword = showPasswordSection && newPassword;
+    const ok = await onUpdateProfile(
       nameInput,
-      emailInput,
+      profileEmail,
       birthDateInput,
       heightVal,
-      showPasswordSection && newPassword ? newPassword : undefined
+      changingPassword ? newPassword : undefined,
+      changingPassword ? currentPassword : undefined
     );
 
-    // Reset password fields
-    setNewPassword("");
-    setConfirmPassword("");
-    setShowPasswordSection(false);
+    // Reset password fields (só quando salvou)
+    if (ok !== false) {
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setShowPasswordSection(false);
+    }
   };
 
   return (
@@ -250,9 +264,9 @@ export default function ProfileView({
                 <input 
                   type="email" 
                   value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  className="w-full bg-[#111111] border border-line rounded-none px-3 py-2.5 text-xs text-white outline-none focus:border-[#00FF41] font-mono"
-                  required
+                  readOnly
+                  title="O e-mail é o login da conta e não pode ser alterado aqui."
+                  className="w-full bg-[#0b0b0b] border border-line rounded-none px-3 py-2.5 text-xs text-muted outline-none font-mono cursor-not-allowed"
                 />
               </div>
 
@@ -309,6 +323,18 @@ export default function ProfileView({
 
               {showPasswordSection && (
                 <div className="p-4 bg-white/[0.01] border border-line animate-fade space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-mono text-muted uppercase block">Senha Atual</label>
+                    <input
+                      type={showPass ? "text" : "password"}
+                      placeholder="Digite sua senha atual"
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className="w-full bg-[#111111] border border-line rounded-none px-3 py-2.5 text-xs text-white outline-none focus:border-[#00FF41] font-mono"
+                      required={showPasswordSection}
+                    />
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1.5 relative">
                       <label className="text-[10px] font-mono text-muted uppercase block">Nova Senha</label>

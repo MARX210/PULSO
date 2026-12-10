@@ -25,6 +25,8 @@ import {
 } from "lucide-react";
 import PasswordStrengthIndicator from "./components/PasswordStrengthIndicator";
 import { checkPasswordStrength } from "./lib/passwordUtils";
+import ForgotPassword from "./components/ForgotPassword";
+import { getToken, setToken, UNAUTHORIZED_EVENT } from "./lib/session";
 
 export default function App() {
   const [activeView, setActiveView] = useState<string>("dashboard");
@@ -40,7 +42,10 @@ export default function App() {
 
   // Authentication state
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
-    return localStorage.getItem("pulso_logged_in") === "true";
+    // Senha nunca mais fica guardada no navegador (limpa a de versões antigas)
+    localStorage.removeItem("pulso_profile_password");
+    // Sessões antigas (sem token) precisam entrar de novo
+    return localStorage.getItem("pulso_logged_in") === "true" && Boolean(getToken());
   });
 
   // State elements
@@ -60,9 +65,6 @@ export default function App() {
   const [profileEmail, setProfileEmail] = useState(() => {
     return localStorage.getItem("pulso_profile_email") || "";
   });
-  const [profilePassword, setProfilePassword] = useState(() => {
-    return localStorage.getItem("pulso_profile_password") || "";
-  });
   const [profileBirthDate, setProfileBirthDate] = useState(() => {
     return localStorage.getItem("pulso_profile_birth_date") || "";
   });
@@ -72,7 +74,7 @@ export default function App() {
   });
 
   // Auth Modal/Screen inputs
-  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [authMode, setAuthMode] = useState<"login" | "signup" | "forgot">("login");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authShowPassword, setAuthShowPassword] = useState(false);
@@ -102,12 +104,13 @@ export default function App() {
 
   // Load backend data on startup
   const fetchAllData = async (userEmailOverride?: string) => {
+    if (!getToken()) return;
     try {
       const savedEmail = userEmailOverride || profileEmail || localStorage.getItem("pulso_profile_email");
       const emailParam = savedEmail ? `?userEmail=${encodeURIComponent(savedEmail)}` : "";
 
       if (savedEmail) {
-        const rProfile = await fetch(`/api/users/profile?email=${encodeURIComponent(savedEmail)}`);
+        const rProfile = await fetch("/api/users/profile");
         if (rProfile.ok) {
           const u = await rProfile.json();
           setProfileName(u.name || "");
@@ -386,7 +389,14 @@ export default function App() {
     showToastNotification(`Objetivo de peso atualizado para ${weight} kg!`);
   };
 
-  const handleUpdateProfile = async (name: string, email: string, birthDate: string, height: number, password?: string) => {
+  const handleUpdateProfile = async (
+    name: string,
+    email: string,
+    birthDate: string,
+    height: number,
+    password?: string,
+    currentPassword?: string
+  ): Promise<boolean> => {
     setProfileName(name);
     setProfileEmail(email);
     setProfileBirthDate(birthDate);
@@ -397,11 +407,6 @@ export default function App() {
     localStorage.setItem("pulso_profile_birth_date", birthDate);
     localStorage.setItem("pulso_profile_height", height.toString());
 
-    if (password) {
-      setProfilePassword(password);
-      localStorage.setItem("pulso_profile_password", password);
-    }
-
     try {
       const res = await fetch("/api/users/profile", {
         method: "PUT",
@@ -411,23 +416,29 @@ export default function App() {
           name,
           birthDate,
           height,
-          password: password || undefined
+          password: password || undefined,
+          currentPassword: password ? currentPassword : undefined
         })
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        showToastNotification("Perfil salvo no banco de dados com sucesso!");
+        if (data.token) setToken(data.token);
+        showToastNotification(password ? "Senha alterada! Outros aparelhos vão pedir login de novo." : "Perfil salvo no banco de dados com sucesso!");
+        return true;
       } else {
-        const data = await res.json();
         showToastNotification(data.error || "Erro ao salvar perfil no banco.");
+        return false;
       }
     } catch (e) {
       console.error(e);
       showToastNotification("Erro ao conectar com o banco de dados.");
+      return false;
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = (message = "Sessão encerrada com sucesso.") => {
     // Clear account & weight information from localStorage
+    setToken("");
     localStorage.removeItem("pulso_logged_in");
     localStorage.removeItem("pulso_profile_name");
     localStorage.removeItem("pulso_profile_email");
@@ -440,7 +451,6 @@ export default function App() {
     // Reset local states to default empty values
     setProfileName("");
     setProfileEmail("");
-    setProfilePassword("");
     setProfileBirthDate("");
     setProfileHeight(175);
     setCheckedInToday(false);
@@ -462,13 +472,25 @@ export default function App() {
 
     // Redirect to Dashboard view
     setActiveView("dashboard");
-    showToastNotification("Sessão encerrada com sucesso.");
+    setAuthMode("login");
+    showToastNotification(message);
   };
+
+  // Token expirado ou senha trocada em outro aparelho → volta pro login
+  useEffect(() => {
+    const onUnauthorized = () => {
+      if (localStorage.getItem("pulso_logged_in") === "true") {
+        handleLogout("Sua sessão expirou. Entre novamente.");
+      }
+    };
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
 
   const handleDeleteAccount = async () => {
     if (profileEmail) {
       try {
-        await fetch(`/api/users/account?email=${encodeURIComponent(profileEmail)}`, {
+        await fetch("/api/users/account", {
           method: "DELETE"
         });
       } catch (e) {
@@ -482,7 +504,6 @@ export default function App() {
     // Reset all application state
     setProfileName("");
     setProfileEmail("");
-    setProfilePassword("");
     setProfileBirthDate("");
     setProfileHeight(175);
     setTargetWeight(75.0);
@@ -559,7 +580,7 @@ export default function App() {
         if (res.ok) {
           setProfileName(data.name);
           setProfileEmail(data.email);
-          setProfilePassword(authPassword);
+          setToken(data.token);
           setProfileBirthDate(data.birth_date || authBirthDateInput);
           setProfileHeight(data.height || parseInt(authHeightInput));
           setTargetWeight(data.target_weight || 75.0);
@@ -568,7 +589,6 @@ export default function App() {
 
           localStorage.setItem("pulso_profile_name", data.name);
           localStorage.setItem("pulso_profile_email", data.email);
-          localStorage.setItem("pulso_profile_password", authPassword);
           localStorage.setItem("pulso_profile_birth_date", data.birth_date || authBirthDateInput);
           localStorage.setItem("pulso_profile_height", (data.height || authHeightInput).toString());
           localStorage.setItem("pulso_logged_in", "true");
@@ -621,7 +641,7 @@ export default function App() {
         if (res.ok) {
           setProfileName(data.name);
           setProfileEmail(data.email);
-          setProfilePassword(authPassword);
+          setToken(data.token);
           setProfileBirthDate(data.birth_date || "");
           setProfileHeight(data.height || 175);
           setTargetWeight(data.target_weight || 75.0);
@@ -630,7 +650,6 @@ export default function App() {
 
           localStorage.setItem("pulso_profile_name", data.name);
           localStorage.setItem("pulso_profile_email", data.email);
-          localStorage.setItem("pulso_profile_password", authPassword);
           localStorage.setItem("pulso_profile_birth_date", data.birth_date || "");
           localStorage.setItem("pulso_profile_height", (data.height || 175).toString());
           localStorage.setItem("pulso_logged_in", "true");
@@ -671,8 +690,7 @@ export default function App() {
         profileName, 
         profileEmail, 
         profileBirthDate, 
-        hVal,
-        profilePassword || "123456"
+        hVal
       );
       await handleUpdateTargetWeight(targetWt);
 
@@ -721,6 +739,17 @@ export default function App() {
               <p className="text-[9px] tracking-[3px] text-muted font-mono uppercase mt-1">MOVE WITH PURPOSE</p>
             </div>
 
+            {authMode === "forgot" ? (
+              <ForgotPassword
+                initialEmail={authEmail}
+                onBack={(email) => {
+                  if (email) setAuthEmail(email);
+                  setAuthPassword("");
+                  setAuthMode("login");
+                }}
+              />
+            ) : (
+            <>
             <div className="border-b border-line pb-3 mb-5 text-center">
               <span className="text-muted text-[10px] font-mono uppercase tracking-widest">
                 {authMode === "signup" ? "SEU PRIMEIRO PASSO" : "BEM-CONECTADO"}
@@ -807,6 +836,17 @@ export default function App() {
                     birthDate={authBirthDateInput} 
                   />
                 )}
+                {authMode === "login" && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setAuthMode("forgot")}
+                      className="text-lime font-bold hover:underline font-mono text-[10px] min-h-11 px-1 -mb-2"
+                    >
+                      Esqueci minha senha
+                    </button>
+                  </div>
+                )}
               </div>
 
               <button
@@ -827,6 +867,8 @@ export default function App() {
                 {authMode === "signup" ? "Fazer login" : "Criar minha conta"}
               </button>
             </p>
+            </>
+            )}
           </div>
         </div>
       ) : (
@@ -1237,7 +1279,7 @@ export default function App() {
                 profileHeight={profileHeight}
                 currentWeight={weightLogs.length > 0 ? [...weightLogs].sort((a,b) => a.date.localeCompare(b.date))[weightLogs.length - 1].weight : 0}
                 onUpdateProfile={handleUpdateProfile}
-                onLogout={handleLogout}
+                onLogout={() => handleLogout()}
                 onDeleteAccount={handleDeleteAccount}
                 toast={showToastNotification}
               />
