@@ -39,6 +39,7 @@ export default function ProgressView({
   const [editDate, setEditDate] = useState("");
   const [editWeight, setEditWeight] = useState("");
   const [deletingLogId, setDeletingLogId] = useState<number | null>(null);
+  const [selectedPoint, setSelectedPoint] = useState<number | null>(null);
 
   // Date Helper Functions
   const formatDateDisplay = (rawDate: string) => {
@@ -184,6 +185,7 @@ export default function ProgressView({
               </div>
             ) : (
               <div className="relative w-full overflow-x-auto select-none">
+                <p className="text-muted text-[10px] font-mono uppercase mb-1">Toque numa bolinha para ver o peso e a data</p>
                 <svg className="chart-svg min-w-[620px] h-[220px]" viewBox="0 0 620 220" role="img">
                   <defs>
                     <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
@@ -215,24 +217,55 @@ export default function ProgressView({
 
                   {/* Data Dots */}
                   <g>
-                    {chartData.points.map((p, i) => (
-                      <g key={i} className="group cursor-pointer">
-                        <circle 
-                          cx={p.x} 
-                          cy={p.y} 
-                          r="5" 
-                          className="fill-[#111111] stroke-[#00FF41] stroke-[2.5]" 
-                        />
-                        <text 
-                          x={p.x} 
-                          y={p.y - 12} 
-                          textAnchor="middle" 
-                          className="fill-white font-mono text-[9px] font-black"
+                    {chartData.points.map((p, i) => {
+                      const last = chartData.points.length - 1;
+                      const sel = selectedPoint === i;
+                      const showLabel = !sel && (i === 0 || i === last) && selectedPoint === null;
+                      return (
+                        <g
+                          key={i}
+                          className="cursor-pointer"
+                          onClick={() => setSelectedPoint(sel ? null : i)}
+                          role="button"
+                          aria-label={`${sortedLogs[i].weight} kg em ${getShortDateLabel(sortedLogs[i].date)}`}
                         >
-                          {sortedLogs[i].weight} kg
-                        </text>
-                      </g>
-                    ))}
+                          <circle cx={p.x} cy={p.y} r="16" fill="transparent" />
+                          <circle
+                            cx={p.x}
+                            cy={p.y}
+                            r={sel ? 7 : 5}
+                            className={sel ? "fill-[#00FF41] stroke-white stroke-[2]" : "fill-[#111111] stroke-[#00FF41] stroke-[2.5]"}
+                          />
+                          {showLabel && (
+                            <text x={p.x} y={p.y - 12} textAnchor="middle" className="fill-white font-mono text-[10px] font-black">
+                              {sortedLogs[i].weight}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                    {selectedPoint !== null && chartData.points[selectedPoint] && (() => {
+                      const p = chartData.points[selectedPoint];
+                      const log = sortedLogs[selectedPoint];
+                      const [d, t] = log.date.split(" ");
+                      const [, m, dd] = d.split("-");
+                      const line2 = `${dd}/${m}${t ? " às " + t : ""}`;
+                      const w = 118;
+                      const x = Math.min(Math.max(p.x - w / 2, 4), chartWidth - w - 4);
+                      const above = p.y > 70;
+                      const y = above ? p.y - 54 : p.y + 14;
+                      return (
+                        <g pointerEvents="none">
+                          <rect x={x} y={y} width={w} height={40} fill="#0A0A0A" stroke="#00FF41" strokeWidth="1.5" />
+                          <text x={x + w / 2} y={y + 17} textAnchor="middle" className="fill-white font-mono text-[13px] font-black">
+                            {log.weight} kg
+                          </text>
+                          <text x={x + w / 2} y={y + 32} textAnchor="middle" className="fill-[#8c8c8c] font-mono text-[10px]">
+                            {line2}
+                          </text>
+                        </g>
+                      );
+                    })()}
                   </g>
 
                   {/* Axis labels */}

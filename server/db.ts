@@ -314,6 +314,17 @@ if (databaseUrl) {
       );
       await client.query(`UPDATE users SET legacy_backfilled = TRUE WHERE NOT COALESCE(legacy_backfilled, FALSE)`);
 
+      // Contas antigas sem data do último check-in: libera os 2 dias anteriores ao início
+      // para a pessoa marcar ela mesma (treino, folga ou falta).
+      await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS start_extended BOOLEAN DEFAULT FALSE`);
+      await client.query(
+        `UPDATE users
+         SET checkin_start = GREATEST(to_char(created_at::date, 'YYYY-MM-DD'), to_char(checkin_start::date - 2, 'YYYY-MM-DD'))
+         WHERE NOT COALESCE(start_extended, FALSE) AND checkin_start IS NOT NULL
+           AND created_at::date < checkin_start::date`
+      );
+      await client.query(`UPDATE users SET start_extended = TRUE WHERE NOT COALESCE(start_extended, FALSE)`);
+
       // Migração: senhas antigas salvas em texto puro viram hash (scrypt)
       const plain = await client.query("SELECT id, password_hash FROM users WHERE password_hash NOT LIKE 'scrypt$%'");
       for (const row of plain.rows) {
