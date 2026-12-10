@@ -250,22 +250,40 @@ if (databaseUrl) {
       if (parseInt(checkWeight.rows[0].count) === 0) {
         console.log("Database initialized clean for weight logs.");
       }
+      initDone = true;
     } catch (err) {
       console.error("Error setting up PostgreSQL database tables:", err);
     } finally {
-      if (client) client.release();
+      if (client) client.release(initDone ? undefined : true);
     }
   };
 
   // Em serverless a função pode atender requisições antes das tabelas existirem.
-  // Toda query/connect espera a criação das tabelas terminar.
-  const initPromise = initDb();
-  (pool as any).query = async (...args: any[]) => {
+  // Toda query/connect espera a criação das tabelas terminar. Se a conexão
+  // falhar (ex.: Neon acordando), tenta de novo na próxima requisição.
+  let initDone = false;
+  let initPromise: Promise<void> | null = null;
+  const ensureInit = async () => {
+    if (initDone) return;
+    if (!initPromise) {
+      initPromise = (async () => {
+        for (let attempt = 1; attempt <= 3 && !initDone; attempt++) {
+          await initDb();
+          if (!initDone && attempt < 3) await new Promise((r) => setTimeout(r, 800 * attempt));
+        }
+      })().finally(() => {
+        initPromise = null;
+      });
+    }
     await initPromise;
+  };
+  ensureInit();
+  (pool as any).query = async (...args: any[]) => {
+    await ensureInit();
     return rawQuery(...args);
   };
   (pool as any).connect = async (...args: any[]) => {
-    await initPromise;
+    await ensureInit();
     return rawConnect(...args);
   };
 } else {
