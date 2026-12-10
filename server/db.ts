@@ -2,6 +2,7 @@ import { Pool } from "pg";
 import fs from "fs";
 import path from "path";
 import dotenv from "dotenv";
+import { hashPassword, verifyPassword, isHashed } from "./auth.js";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -60,7 +61,17 @@ export interface UserRecord {
   target_weight: number;
   streak_count: number;
   checked_in_today: boolean;
+  session_version: number;
   created_at?: Date;
+}
+
+export interface PasswordReset {
+  id: number;
+  email: string;
+  code_hash: string;
+  attempts: number;
+  expires_at: number; // ms
+  created_at: number; // ms
 }
 
 const JSON_DB_PATH = process.env.VERCEL
@@ -209,7 +220,29 @@ if (databaseUrl) {
         ALTER TABLE workouts ADD COLUMN IF NOT EXISTS user_email VARCHAR(255);
         ALTER TABLE meals ADD COLUMN IF NOT EXISTS user_email VARCHAR(255);
         ALTER TABLE weight_logs ADD COLUMN IF NOT EXISTS user_email VARCHAR(255);
+
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER DEFAULT 0;
+
+        CREATE TABLE IF NOT EXISTS password_resets (
+          id SERIAL PRIMARY KEY,
+          email VARCHAR(255) NOT NULL,
+          code_hash VARCHAR(128) NOT NULL,
+          attempts INTEGER DEFAULT 0,
+          expires_at TIMESTAMPTZ NOT NULL,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email);
       `);
+
+      // Migração: senhas antigas salvas em texto puro viram hash (scrypt)
+      const plain = await client.query("SELECT id, password_hash FROM users WHERE password_hash NOT LIKE 'scrypt$%'");
+      for (const row of plain.rows) {
+        const hashed = await hashPassword(String(row.password_hash ?? ""));
+        await client.query("UPDATE users SET password_hash = $1 WHERE id = $2", [hashed, row.id]);
+      }
+      if (plain.rows.length > 0) {
+        console.log(`[Pulso DB] ${plain.rows.length} senha(s) antiga(s) convertida(s) para hash.`);
+      }
       console.log("PostgreSQL database tables initialized successfully.");
 
       // Check if weight logs are empty
@@ -309,7 +342,7 @@ export const db = {
       return (res.rowCount ?? 0) > 0;
     } else {
       const data = loadJsonDb();
-      const idx = (data.reminders || []).findIndex((r: any) => r.id === id);
+      const idx = (data.reminders || []).findIndex((r: any) => r.id === id && (!cleanEmail || (r.user_email || '').toLowerCase() === cleanEmail));
       if (idx !== -1) {
         data.reminders[idx].completed = completed;
         saveJsonDb(data);
@@ -333,7 +366,7 @@ export const db = {
     } else {
       const data = loadJsonDb();
       const initialLen = (data.reminders || []).length;
-      data.reminders = (data.reminders || []).filter((r: any) => r.id !== id);
+      data.reminders = (data.reminders || []).filter((r: any) => !(r.id === id && (!cleanEmail || (r.user_email || '').toLowerCase() === cleanEmail)));
       saveJsonDb(data);
       return data.reminders.length < initialLen;
     }
@@ -485,7 +518,11 @@ export const db = {
   deleteWorkout: async (id: number, userEmail?: string): Promise<boolean> => {
     const cleanEmail = userEmail?.toLowerCase().trim();
     if (pool) {
-      await pool.query("DELETE FROM workout_exercises WHERE workout_id = $1", [id]);
+      if (cleanEmail) {
+        await pool.query("DELETE FROM workout_exercises WHERE workout_id IN (SELECT id FROM workouts WHERE id = $1 AND user_email = $2)", [id, cleanEmail]);
+      } else {
+        await pool.query("DELETE FROM workout_exercises WHERE workout_id = $1", [id]);
+      }
       let query = "DELETE FROM workouts WHERE id = $1";
       const params: any[] = [id];
       if (cleanEmail) {
@@ -497,7 +534,7 @@ export const db = {
     } else {
       const data = loadJsonDb();
       const initialLen = (data.workouts || []).length;
-      data.workouts = (data.workouts || []).filter((w: any) => w.id !== id);
+      data.workouts = (data.workouts || []).filter((w: any) => !(w.id === id && (!cleanEmail || (w.user_email || '').toLowerCase() === cleanEmail)));
       saveJsonDb(data);
       return data.workouts.length < initialLen;
     }
@@ -612,7 +649,7 @@ export const db = {
     } else {
       const data = loadJsonDb();
       const initialLen = (data.meals || []).length;
-      data.meals = (data.meals || []).filter((m: any) => m.id !== id);
+      data.meals = (data.meals || []).filter((m: any) => !(m.id === id && (!cleanEmail || (m.user_email || '').toLowerCase() === cleanEmail)));
       saveJsonDb(data);
       return data.meals.length < initialLen;
     }
@@ -652,7 +689,7 @@ export const db = {
   addWeightLog: async (userEmail: string, date: string, weight: number): Promise<WeightLog> => {
     const cleanEmail = userEmail.toLowerCase().trim();
     if (pool) {
-      const existing = await pool.query("SELECT id FROM weight_logs WHERE date = $1 AND (user_email = $2 OR user_email IS NULL)", [date, cleanEmail]);
+      const existing = await pool.query("SELECT id FROM weight_logs WHERE date = $1 AND user_email = $2", [date, cleanEmail]);
       if (existing.rows.length > 0) {
         const id = existing.rows[0].id;
         const res = await pool.query("UPDATE weight_logs SET weight = $1, user_email = $2 WHERE id = $3 RETURNING *", [weight, cleanEmail, id]);
@@ -707,7 +744,7 @@ export const db = {
       return { id: w.id, date: w.date, weight: parseFloat(w.weight) };
     } else {
       const data = loadJsonDb();
-      const idx = (data.weightLogs || []).findIndex((w: any) => w.id === id);
+      const idx = (data.weightLogs || []).findIndex((w: any) => w.id === id && (!cleanEmail || (w.user_email || '').toLowerCase() === cleanEmail));
       if (idx !== -1) {
         data.weightLogs[idx].date = date;
         data.weightLogs[idx].weight = weight;
@@ -733,44 +770,34 @@ export const db = {
     } else {
       const data = loadJsonDb();
       const initialLen = (data.weightLogs || []).length;
-      data.weightLogs = (data.weightLogs || []).filter((w: any) => w.id !== id);
+      data.weightLogs = (data.weightLogs || []).filter((w: any) => !(w.id === id && (!cleanEmail || (w.user_email || '').toLowerCase() === cleanEmail)));
       saveJsonDb(data);
       return data.weightLogs.length < initialLen;
     }
   },
 
+
   // USER MANAGEMENT
-  signupUser: async (name: string, email: string, password_hash: string, birth_date: string, height: number): Promise<UserRecord> => {
+  signupUser: async (name: string, email: string, password: string, birth_date: string, height: number): Promise<UserRecord> => {
     const cleanEmail = email.toLowerCase().trim();
+    const password_hash = await hashPassword(password);
     if (pool) {
-      const existing = await pool.query("SELECT * FROM users WHERE email = $1", [cleanEmail]);
+      const existing = await pool.query("SELECT id FROM users WHERE email = $1", [cleanEmail]);
       if (existing.rows.length > 0) {
         throw new Error("E-mail já cadastrado no sistema.");
       }
       const res = await pool.query(
-        `INSERT INTO users (name, email, password_hash, birth_date, height, target_weight, streak_count, checked_in_today)
-         VALUES ($1, $2, $3, $4, $5, 75.0, 0, FALSE) RETURNING *`,
+        `INSERT INTO users (name, email, password_hash, birth_date, height, target_weight, streak_count, checked_in_today, session_version)
+         VALUES ($1, $2, $3, $4, $5, 75.0, 0, FALSE, 0) RETURNING *`,
         [name, cleanEmail, password_hash, birth_date || null, height]
       );
-      const u = res.rows[0];
-      return {
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        password_hash: u.password_hash,
-        birth_date: u.birth_date || "",
-        height: parseInt(u.height) || 175,
-        target_weight: parseFloat(u.target_weight) || 75.0,
-        streak_count: parseInt(u.streak_count) || 0,
-        checked_in_today: u.checked_in_today || false
-      };
+      return mapUserRow(res.rows[0]);
     } else {
       const data = loadJsonDb();
       if (!data.users) data.users = [];
       if (data.users.some((u: any) => u.email.toLowerCase() === cleanEmail)) {
         throw new Error("E-mail já cadastrado no sistema.");
       }
-
       const newUser: UserRecord = {
         id: data.users.length > 0 ? Math.max(...data.users.map((u: any) => u.id)) + 1 : 1,
         name,
@@ -780,7 +807,8 @@ export const db = {
         height,
         target_weight: 75.0,
         streak_count: 0,
-        checked_in_today: false
+        checked_in_today: false,
+        session_version: 0
       };
       data.users.push(newUser);
       saveJsonDb(data);
@@ -788,40 +816,17 @@ export const db = {
     }
   },
 
-  loginUser: async (email: string, password_hash: string): Promise<UserRecord> => {
-    const cleanEmail = email.toLowerCase().trim();
-    if (pool) {
-      const res = await pool.query("SELECT * FROM users WHERE email = $1", [cleanEmail]);
-      if (res.rows.length === 0) {
-        throw new Error("E-mail incorreto ou não cadastrado.");
-      }
-      const u = res.rows[0];
-      if (u.password_hash !== password_hash) {
-        throw new Error("Senha incorreta. Tente novamente.");
-      }
-      return {
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        password_hash: u.password_hash,
-        birth_date: u.birth_date || "",
-        height: parseInt(u.height) || 175,
-        target_weight: parseFloat(u.target_weight) || 75.0,
-        streak_count: parseInt(u.streak_count) || 0,
-        checked_in_today: u.checked_in_today || false
-      };
-    } else {
-      const data = loadJsonDb();
-      if (!data.users) data.users = [];
-      const u = data.users.find((user: any) => user.email.toLowerCase() === cleanEmail);
-      if (!u) {
-        throw new Error("E-mail incorreto ou não cadastrado.");
-      }
-      if (u.password_hash !== password_hash) {
-        throw new Error("Senha incorreta. Tente novamente.");
-      }
-      return u;
+  loginUser: async (email: string, password: string): Promise<UserRecord> => {
+    const u = await db.getUserByEmail(email);
+    // Mensagem genérica: não revela se o e-mail existe
+    if (!u) throw new Error("E-mail ou senha incorretos.");
+    const { ok, legacy } = await verifyPassword(password, u.password_hash);
+    if (!ok) throw new Error("E-mail ou senha incorretos.");
+    if (legacy) {
+      // Senha antiga em texto puro: converte para hash agora
+      await db.updateUserProfile(u.email, { password_hash: await hashPassword(password) });
     }
+    return u;
   },
 
   getUserByEmail: async (email: string): Promise<UserRecord | null> => {
@@ -829,22 +834,12 @@ export const db = {
     if (pool) {
       const res = await pool.query("SELECT * FROM users WHERE email = $1", [cleanEmail]);
       if (res.rows.length === 0) return null;
-      const u = res.rows[0];
-      return {
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        password_hash: u.password_hash,
-        birth_date: u.birth_date || "",
-        height: parseInt(u.height) || 175,
-        target_weight: parseFloat(u.target_weight) || 75.0,
-        streak_count: parseInt(u.streak_count) || 0,
-        checked_in_today: u.checked_in_today || false
-      };
+      return mapUserRow(res.rows[0]);
     } else {
       const data = loadJsonDb();
       if (!data.users) data.users = [];
-      return data.users.find((user: any) => user.email.toLowerCase() === cleanEmail) || null;
+      const u = data.users.find((user: any) => user.email.toLowerCase() === cleanEmail);
+      return u ? { ...u, session_version: u.session_version || 0 } : null;
     }
   },
 
@@ -854,44 +849,37 @@ export const db = {
       name?: string;
       birth_date?: string;
       height?: number;
-      password_hash?: string;
+      password_hash?: string; // já deve vir com hash
       target_weight?: number;
       streak_count?: number;
       checked_in_today?: boolean;
+      bump_session?: boolean; // derruba as outras sessões
     }
   ): Promise<UserRecord> => {
     const cleanEmail = email.toLowerCase().trim();
+    if (updates.password_hash !== undefined && !isHashed(updates.password_hash)) {
+      throw new Error("Senha precisa ser salva com hash.");
+    }
     if (pool) {
       const setClauses: string[] = [];
       const params: any[] = [];
-
-      if (updates.name !== undefined) {
-        params.push(updates.name);
-        setClauses.push(`name = $${params.length}`);
+      const fields: [keyof typeof updates, string][] = [
+        ["name", "name"],
+        ["birth_date", "birth_date"],
+        ["height", "height"],
+        ["password_hash", "password_hash"],
+        ["target_weight", "target_weight"],
+        ["streak_count", "streak_count"],
+        ["checked_in_today", "checked_in_today"]
+      ];
+      for (const [key, col] of fields) {
+        if (updates[key] !== undefined) {
+          params.push(updates[key]);
+          setClauses.push(`${col} = $${params.length}`);
+        }
       }
-      if (updates.birth_date !== undefined) {
-        params.push(updates.birth_date);
-        setClauses.push(`birth_date = $${params.length}`);
-      }
-      if (updates.height !== undefined) {
-        params.push(updates.height);
-        setClauses.push(`height = $${params.length}`);
-      }
-      if (updates.password_hash !== undefined) {
-        params.push(updates.password_hash);
-        setClauses.push(`password_hash = $${params.length}`);
-      }
-      if (updates.target_weight !== undefined) {
-        params.push(updates.target_weight);
-        setClauses.push(`target_weight = $${params.length}`);
-      }
-      if (updates.streak_count !== undefined) {
-        params.push(updates.streak_count);
-        setClauses.push(`streak_count = $${params.length}`);
-      }
-      if (updates.checked_in_today !== undefined) {
-        params.push(updates.checked_in_today);
-        setClauses.push(`checked_in_today = $${params.length}`);
+      if (updates.bump_session) {
+        setClauses.push("session_version = COALESCE(session_version, 0) + 1");
       }
 
       if (setClauses.length === 0) {
@@ -901,40 +889,28 @@ export const db = {
       }
 
       params.push(cleanEmail);
-      const query = `UPDATE users SET ${setClauses.join(", ")} WHERE email = $${params.length} RETURNING *`;
-
-      const res = await pool.query(query, params);
-      if (res.rows.length === 0) {
-        throw new Error("Usuário não encontrado.");
-      }
-      const u = res.rows[0];
-      return {
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        password_hash: u.password_hash,
-        birth_date: u.birth_date || "",
-        height: parseInt(u.height) || 175,
-        target_weight: parseFloat(u.target_weight) || 75.0,
-        streak_count: parseInt(u.streak_count) || 0,
-        checked_in_today: u.checked_in_today || false
-      };
+      const res = await pool.query(
+        `UPDATE users SET ${setClauses.join(", ")} WHERE email = $${params.length} RETURNING *`,
+        params
+      );
+      if (res.rows.length === 0) throw new Error("Usuário não encontrado.");
+      return mapUserRow(res.rows[0]);
     } else {
       const data = loadJsonDb();
       if (!data.users) data.users = [];
       const idx = data.users.findIndex((u: any) => u.email.toLowerCase() === cleanEmail);
-      if (idx !== -1) {
-        if (updates.name !== undefined) data.users[idx].name = updates.name;
-        if (updates.birth_date !== undefined) data.users[idx].birth_date = updates.birth_date;
-        if (updates.height !== undefined) data.users[idx].height = updates.height;
-        if (updates.password_hash !== undefined) data.users[idx].password_hash = updates.password_hash;
-        if (updates.target_weight !== undefined) data.users[idx].target_weight = updates.target_weight;
-        if (updates.streak_count !== undefined) data.users[idx].streak_count = updates.streak_count;
-        if (updates.checked_in_today !== undefined) data.users[idx].checked_in_today = updates.checked_in_today;
-        saveJsonDb(data);
-        return data.users[idx];
-      }
-      throw new Error("Usuário não encontrado.");
+      if (idx === -1) throw new Error("Usuário não encontrado.");
+      const u = data.users[idx];
+      if (updates.name !== undefined) u.name = updates.name;
+      if (updates.birth_date !== undefined) u.birth_date = updates.birth_date;
+      if (updates.height !== undefined) u.height = updates.height;
+      if (updates.password_hash !== undefined) u.password_hash = updates.password_hash;
+      if (updates.target_weight !== undefined) u.target_weight = updates.target_weight;
+      if (updates.streak_count !== undefined) u.streak_count = updates.streak_count;
+      if (updates.checked_in_today !== undefined) u.checked_in_today = updates.checked_in_today;
+      if (updates.bump_session) u.session_version = (u.session_version || 0) + 1;
+      saveJsonDb(data);
+      return { ...u, session_version: u.session_version || 0 };
     }
   },
 
@@ -946,6 +922,7 @@ export const db = {
       await pool.query("DELETE FROM workouts WHERE user_email = $1", [cleanEmail]);
       await pool.query("DELETE FROM meals WHERE user_email = $1", [cleanEmail]);
       await pool.query("DELETE FROM reminders WHERE user_email = $1", [cleanEmail]);
+      await pool.query("DELETE FROM password_resets WHERE email = $1", [cleanEmail]);
       const res = await pool.query("DELETE FROM users WHERE email = $1", [cleanEmail]);
       return (res.rowCount ?? 0) > 0;
     } else {
@@ -957,8 +934,109 @@ export const db = {
       data.workouts = (data.workouts || []).filter((w: any) => w.user_email?.toLowerCase() !== cleanEmail);
       data.meals = (data.meals || []).filter((m: any) => m.user_email?.toLowerCase() !== cleanEmail);
       data.reminders = (data.reminders || []).filter((r: any) => r.user_email?.toLowerCase() !== cleanEmail);
+      data.passwordResets = (data.passwordResets || []).filter((r: any) => r.email !== cleanEmail);
       saveJsonDb(data);
       return data.users.length < initialLen;
     }
+  },
+
+  // PASSWORD RESET (código de 6 dígitos, guardado só como hash)
+  getPasswordReset: async (email: string): Promise<PasswordReset | null> => {
+    const cleanEmail = email.toLowerCase().trim();
+    if (pool) {
+      const res = await pool.query(
+        "SELECT * FROM password_resets WHERE email = $1 ORDER BY created_at DESC LIMIT 1",
+        [cleanEmail]
+      );
+      if (res.rows.length === 0) return null;
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        email: r.email,
+        code_hash: r.code_hash,
+        attempts: parseInt(r.attempts) || 0,
+        expires_at: new Date(r.expires_at).getTime(),
+        created_at: new Date(r.created_at).getTime()
+      };
+    } else {
+      const data = loadJsonDb();
+      const list = (data.passwordResets || []).filter((r: any) => r.email === cleanEmail);
+      return list.length ? list[list.length - 1] : null;
+    }
+  },
+
+  createPasswordReset: async (email: string, codeHash: string, ttlMs: number): Promise<number> => {
+    const cleanEmail = email.toLowerCase().trim();
+    const now = Date.now();
+    if (pool) {
+      // Um código novo invalida os anteriores
+      await pool.query("DELETE FROM password_resets WHERE email = $1", [cleanEmail]);
+      const res = await pool.query(
+        `INSERT INTO password_resets (email, code_hash, attempts, expires_at, created_at)
+         VALUES ($1, $2, 0, $3, $4) RETURNING id`,
+        [cleanEmail, codeHash, new Date(now + ttlMs), new Date(now)]
+      );
+      return res.rows[0].id;
+    } else {
+      const data = loadJsonDb();
+      data.passwordResets = (data.passwordResets || []).filter((r: any) => r.email !== cleanEmail);
+      const id = now;
+      data.passwordResets.push({ id, email: cleanEmail, code_hash: codeHash, attempts: 0, expires_at: now + ttlMs, created_at: now });
+      saveJsonDb(data);
+      return id;
+    }
+  },
+
+  incrementResetAttempts: async (id: number): Promise<void> => {
+    if (pool) {
+      await pool.query("UPDATE password_resets SET attempts = attempts + 1 WHERE id = $1", [id]);
+    } else {
+      const data = loadJsonDb();
+      const r = (data.passwordResets || []).find((x: any) => x.id === id);
+      if (r) {
+        r.attempts = (r.attempts || 0) + 1;
+        saveJsonDb(data);
+      }
+    }
+  },
+
+  deletePasswordResets: async (email: string): Promise<void> => {
+    const cleanEmail = email.toLowerCase().trim();
+    if (pool) {
+      await pool.query("DELETE FROM password_resets WHERE email = $1", [cleanEmail]);
+    } else {
+      const data = loadJsonDb();
+      data.passwordResets = (data.passwordResets || []).filter((r: any) => r.email !== cleanEmail);
+      saveJsonDb(data);
+    }
   }
 };
+
+function mapUserRow(u: any): UserRecord {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    password_hash: u.password_hash,
+    birth_date: u.birth_date || "",
+    height: parseInt(u.height) || 175,
+    target_weight: parseFloat(u.target_weight) || 75.0,
+    streak_count: parseInt(u.streak_count) || 0,
+    checked_in_today: u.checked_in_today || false,
+    session_version: parseInt(u.session_version) || 0
+  };
+}
+
+/** Dados do usuário que podem ir para o navegador (nunca a senha). */
+export function publicUser(u: UserRecord) {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    birth_date: u.birth_date || "",
+    height: u.height,
+    target_weight: u.target_weight,
+    streak_count: u.streak_count,
+    checked_in_today: u.checked_in_today
+  };
+}

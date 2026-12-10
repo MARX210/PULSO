@@ -45,7 +45,8 @@ O PULSO utiliza uma arquitetura **Full-Stack acoplada** (Servidor Express + Vite
 - **Node.js**: Ambiente de execução JavaScript no servidor.
 - **Express 4**: Framework web leve para criação das rotas da API REST (`/api/users`, `/api/workouts`, `/api/meals`, `/api/weight`, `/api/reminders`).
 - **PostgreSQL (`pg`)**: Cliente de banco de dados SQL relacional.
-- **Crypto (Node.js)**: Utilizado para geração de hashes SHA-256 e salts para armazenamento seguro de senhas.
+- **Crypto (Node.js)**: Hash de senhas com `scrypt` + salt único por usuário e tokens de sessão assinados (HMAC-SHA256).
+- **Nodemailer (Gmail SMTP)**: Envio grátis do código de recuperação de senha.
 
 ### **Ferramentas de Build & Desenvolvimento**
 - **Vite 6**: Bundler e servidor de desenvolvimento ultrarrápido.
@@ -131,19 +132,40 @@ Se você enviou o projeto para o **Vercel** e encontrou um erro de servidor (HTT
 4. Adicione a chave:
    - **Key**: `DATABASE_URL`
    - **Value**: *(sua Connection String do PostgreSQL)*
-5. Faça um **Redeploy** do projeto no Vercel (**Deployments > ... > Redeploy**).
+5. Adicione também as variáveis de segurança e e-mail (veja `.env.example`):
+   - `AUTH_SECRET`: uma frase longa e aleatória (assina as sessões).
+   - `GMAIL_USER`: o Gmail que vai enviar os códigos (ex: `pulso.app@gmail.com`).
+   - `GMAIL_APP_PASSWORD`: a **senha de app** desse Gmail (não é a senha normal).
+6. Faça um **Redeploy** do projeto no Vercel (**Deployments > ... > Redeploy**).
+
+### Como gerar a senha de app do Gmail (grátis)
+1. Na conta Google que vai enviar os e-mails, ative a **Verificação em duas etapas**.
+2. Acesse **https://myaccount.google.com/apppasswords**.
+3. Crie uma senha de app com o nome `PULSO` e copie os 16 caracteres.
+4. Cole em `GMAIL_APP_PASSWORD` na Vercel. Limite do Gmail: cerca de 500 e-mails por dia.
 
 ---
 
 ## 🔒 Segurança e Validação de Senha
 
-O sistema possui requisitos de segurança aplicados no cadastro e na alteração de senha:
-- Comprimento mínimo de 8 caracteres.
-- Presença de pelo menos uma letra maiúscula.
-- Presença de pelo menos um número.
-- Presença de pelo menos um caractere especial (ex: `@, #, $, %, !`).
+Regras de senha (conferidas no app **e** no servidor):
+- Comprimento mínimo de 6 caracteres.
+- Pelo menos 2 números.
+- Pelo menos 1 caractere especial (ex: `@, #, $, %, !`).
 - Bloqueio de senhas que contenham a data de nascimento do usuário.
-- Armazenamento no banco utilizando Hash com Salt único por usuário.
+
+Proteções:
+- Senhas salvas com **scrypt + salt único** — nunca em texto puro. Senhas antigas são convertidas automaticamente.
+- Toda rota de dados exige **token de sessão assinado**; o servidor usa o e-mail do token, nunca o que vem da requisição.
+- A API nunca devolve a senha. Trocar a senha no perfil exige a **senha atual**.
+- Trocar ou redefinir a senha **derruba as sessões** dos outros aparelhos.
+
+### Esqueci minha senha
+1. O usuário informa o e-mail e recebe um **código de 6 dígitos** (vale 15 minutos).
+2. O código fica salvo só como hash; após **5 tentativas erradas** ele trava.
+3. Novo código só depois de **60 segundos**, e um código novo invalida o anterior.
+4. A resposta é a mesma exista ou não a conta (não revela quem é cadastrado).
+5. Em ambiente local sem Gmail configurado, o código aparece no terminal.
 
 ---
 
