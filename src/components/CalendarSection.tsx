@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { DayMark, dayStatus, canMark } from "../lib/checkinRules";
 import { 
   Reminder, 
   Workout, 
@@ -42,6 +43,10 @@ interface CalendarSectionProps {
   ) => Promise<void>;
   onDeleteMeal: (id: number) => Promise<void>;
   toast: (text: string) => void;
+  marks: Record<string, DayMark>;
+  checkinStart: string | null;
+  today: string;
+  onSetDay: (date: string, status: DayMark | null) => void;
 }
 
 export default function CalendarSection({
@@ -55,7 +60,11 @@ export default function CalendarSection({
   onDeleteWorkout,
   onAddMeal,
   onDeleteMeal,
-  toast
+  toast,
+  marks,
+  checkinStart,
+  today,
+  onSetDay
 }: CalendarSectionProps) {
   const now = new Date();
   const currYear = now.getFullYear();
@@ -347,14 +356,22 @@ export default function CalendarSection({
 
               const isToday = cell.dateStr === todayDateStr;
               const isSelected = cell.dateStr === selectedDateStr;
+              const st = dayStatus(cell.dateStr, today, marks, checkinStart);
+              const stCls: Record<string, string> = {
+                done: "bg-[#00FF41]/12 border-[#00FF41]/50",
+                rest: "bg-[#5AB0FF]/10 border-[#5AB0FF]/50",
+                skip: "bg-[#FF3E3E]/10 border-[#FF3E3E]/45",
+                miss: "bg-[#FF3E3E]/5 border-[#FF3E3E]/35",
+                pend: "border-dashed border-[#FFC83D]/70"
+              };
 
               return (
                 <button
                   key={cell.key}
                   onClick={() => handleDayClick(cell.day!)}
                   className={`relative min-h-[64px] flex flex-col justify-between p-2 rounded-none border text-left transition group
-                    ${isToday ? 'bg-[#00FF41]/5 border-[#00FF41] text-white font-black' : 'bg-black/20 border-line hover:border-[#00FF41]/30 text-white'}
-                    ${isSelected ? 'border-[#00FF41]' : ''}
+                    ${isToday ? 'bg-[#00FF41]/5 border-[#00FF41] text-white font-black' : stCls[st] ? stCls[st] + ' text-white' : 'bg-black/20 border-line hover:border-[#00FF41]/30 text-white'}
+                    ${isSelected ? '!border-[#00FF41] border-2' : ''}
                   `}
                 >
                   <span className={`text-xs font-mono rounded-none w-5 h-5 flex items-center justify-center
@@ -410,6 +427,42 @@ export default function CalendarSection({
 
             {selectedDateStr ? (
               <div className="space-y-4">
+                {(() => {
+                  const st = dayStatus(selectedDateStr, today, marks, checkinStart);
+                  const v = marks[selectedDateStr] || null;
+                  const label: Record<string, [string, string]> = {
+                    done: ["✓ Treinou", "#00FF41"],
+                    rest: ["Folga", "#5AB0FF"],
+                    skip: ["Faltou", "#FF3E3E"],
+                    miss: ["Sem registro", "#FF3E3E"],
+                    pend: ["Falta marcar", "#FFC83D"]
+                  };
+                  const editable = canMark(selectedDateStr, today, checkinStart);
+                  return (
+                    <div>
+                      {label[st] && (
+                        <span className="font-mono text-[10px] font-bold uppercase" style={{ color: label[st][1] }}>{label[st][0]}</span>
+                      )}
+                      {editable && (
+                        <div className="grid grid-cols-3 gap-1.5 mt-2">
+                          {([
+                            ["t", "Treinei", "border-[#00FF41] text-[#00FF41] bg-[#00FF41]/10"],
+                            ["f", "Folga", "border-[#5AB0FF] text-[#5AB0FF] bg-[#5AB0FF]/10"],
+                            ["x", "Faltei", "border-[#FF3E3E] text-[#FF3E3E] bg-[#FF3E3E]/10"]
+                          ] as [DayMark, string, string][]).map(([k, l, on]) => (
+                            <button
+                              key={k}
+                              onClick={() => onSetDay(selectedDateStr, v === k ? null : k)}
+                              className={`min-h-10 border font-mono text-[11px] font-bold uppercase transition ${v === k ? on : "border-line text-white bg-[#161616]"}`}
+                            >
+                              {l}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {/* Reminders section in sidebar */}
                 <div>
                   <div className="flex items-center gap-1.5 text-xs font-black uppercase italic text-[#FF3E3E] mb-2 font-sans tracking-wide">

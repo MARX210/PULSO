@@ -9,10 +9,15 @@ interface ProfileViewProps {
   profileBirthDate: string;
   profileHeight: number;
   currentWeight: number;
-  onUpdateProfile: (name: string, email: string, birthDate: string, height: number, password?: string, currentPassword?: string) => Promise<boolean> | void;
+  onUpdateProfile: (name: string, email: string, birthDate: string, height: number) => Promise<boolean> | void;
   onLogout: () => void;
   onDeleteAccount: () => void;
   toast: (text: string) => void;
+  emailOptIn: boolean;
+  onToggleEmails: (on: boolean) => void;
+  termsAcceptedAt: string | null;
+  onOpenPolicy: () => void;
+  onPasswordChanged: (data: any) => void;
 }
 
 export default function ProfileView({
@@ -24,8 +29,19 @@ export default function ProfileView({
   onUpdateProfile,
   onLogout,
   onDeleteAccount,
-  toast
+  toast,
+  emailOptIn,
+  onToggleEmails,
+  termsAcceptedAt,
+  onOpenPolicy,
+  onPasswordChanged
 }: ProfileViewProps) {
+  // Troca de senha em 2 passos (senha atual → código no e-mail)
+  const [pwStep, setPwStep] = useState<"form" | "code">("form");
+  const [pwCode, setPwCode] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwErr, setPwErr] = useState("");
+  const [exporting, setExporting] = useState(false);
   // Local form states
   const [nameInput, setNameInput] = useState(profileName);
   const [emailInput, setEmailInput] = useState(profileEmail);
@@ -163,54 +179,82 @@ export default function ProfileView({
       return;
     }
 
-    // Password handling
-    if (showPasswordSection && newPassword) {
-      if (!currentPassword) {
-        toast("Digite sua senha atual para trocar a senha.");
-        return;
-      }
-      if (newPassword.length < 6) {
-        toast("A nova senha deve ter pelo menos 6 caracteres.");
-        return;
-      }
-      if (newPassword !== confirmPassword) {
-        toast("As senhas digitadas não coincidem.");
-        return;
-      }
-      
-      const pwdCheck = checkPasswordStrength(newPassword, birthDateInput);
-      if (!pwdCheck.isValid) {
-        if (!pwdCheck.hasTwoNumbers) {
-          toast("A nova senha deve conter pelo menos 2 números.");
-          return;
-        }
-        if (!pwdCheck.hasSpecialChar) {
-          toast("A nova senha deve conter pelo menos 1 caractere especial (!@#$...).");
-          return;
-        }
-        if (!pwdCheck.notBirthDate) {
-          toast("A nova senha não pode conter sua data de nascimento ou ano!");
-          return;
-        }
-      }
+    await onUpdateProfile(nameInput, profileEmail, birthDateInput, heightVal);
+  };
+
+  const requestPasswordCode = async () => {
+    setPwErr("");
+    if (!currentPassword) return setPwErr("Digite sua senha atual.");
+    if (newPassword.length < 6) return setPwErr("A nova senha deve ter pelo menos 6 caracteres.");
+    if (newPassword !== confirmPassword) return setPwErr("As senhas digitadas não coincidem.");
+    const pwdCheck = checkPasswordStrength(newPassword, birthDateInput);
+    if (!pwdCheck.isValid) return setPwErr("A nova senha precisa de 2 números, 1 caractere especial e não pode ter sua data de nascimento.");
+    setPwBusy(true);
+    try {
+      const res = await fetch("/api/users/password/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return setPwErr(data.error || "Não foi possível enviar o código.");
+      setPwStep("code");
+      setPwCode("");
+      toast(`Enviamos um código para ${profileEmail}.`);
+    } catch {
+      setPwErr("Erro de conexão. Tente de novo.");
+    } finally {
+      setPwBusy(false);
     }
+  };
 
-    const changingPassword = showPasswordSection && newPassword;
-    const ok = await onUpdateProfile(
-      nameInput,
-      profileEmail,
-      birthDateInput,
-      heightVal,
-      changingPassword ? newPassword : undefined,
-      changingPassword ? currentPassword : undefined
-    );
-
-    // Reset password fields (só quando salvou)
-    if (ok !== false) {
+  const confirmPasswordCode = async () => {
+    setPwErr("");
+    if (!/^\d{6}$/.test(pwCode)) return setPwErr("Digite os 6 dígitos do código.");
+    setPwBusy(true);
+    try {
+      const res = await fetch("/api/users/password/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: pwCode })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPwErr(data.error || "Código incorreto.");
+        if (data.expired) setPwStep("form");
+        return;
+      }
+      onPasswordChanged(data);
+      setPwStep("form");
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      setPwCode("");
       setShowPasswordSection(false);
+    } catch {
+      setPwErr("Erro de conexão. Tente de novo.");
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const exportData = async () => {
+    setExporting(true);
+    try {
+      const res = await fetch("/api/users/export");
+      if (!res.ok) throw new Error();
+      const blob = new Blob([JSON.stringify(await res.json(), null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "meus-dados-pulso.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast("Arquivo com seus dados baixado.");
+    } catch {
+      toast("Não foi possível baixar seus dados agora.");
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -307,7 +351,7 @@ export default function ProfileView({
               <div className="flex justify-between items-center">
                 <div>
                   <h3 className="text-white font-bold text-xs uppercase font-sans">Segurança da Conta</h3>
-                  <p className="text-[10px] text-muted uppercase font-mono mt-0.5">Deseja alterar a sua senha de acesso?</p>
+                  <p className="text-[10px] text-muted uppercase font-mono mt-0.5">Confirmação por código no seu e-mail</p>
                 </div>
                 <button
                   type="button"
@@ -383,6 +427,37 @@ export default function ProfileView({
                   </div>
 
                   <PasswordStrengthIndicator password={newPassword} birthDate={birthDateInput} />
+
+                  {pwStep === "code" && (
+                    <div className="border border-[#00FF41]/40 bg-[#00FF41]/5 p-3 space-y-2">
+                      <p className="text-xs text-[#cfcfcf]">
+                        Enviamos um código de 6 dígitos para <b className="text-white">{profileEmail}</b>. A senha só muda depois que você confirmar.
+                      </p>
+                      <input
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        placeholder="000000"
+                        value={pwCode}
+                        onChange={(e) => setPwCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                        className="w-full bg-[#111111] border border-line px-3 py-3 text-xl tracking-[0.5em] text-center text-[#00FF41] font-mono outline-none focus:border-[#00FF41]"
+                      />
+                    </div>
+                  )}
+                  {pwErr && <p className="text-[#FF3E3E] text-xs">{pwErr}</p>}
+                  <button
+                    type="button"
+                    disabled={pwBusy}
+                    onClick={pwStep === "form" ? requestPasswordCode : confirmPasswordCode}
+                    className="w-full min-h-11 border border-[#00FF41]/50 text-[#00FF41] bg-[#00FF41]/10 font-mono text-[11px] font-bold uppercase disabled:opacity-50"
+                  >
+                    {pwBusy ? "Aguarde…" : pwStep === "form" ? "Enviar código de confirmação" : "Confirmar troca de senha"}
+                  </button>
+                  {pwStep === "code" && (
+                    <button type="button" onClick={requestPasswordCode} disabled={pwBusy} className="w-full min-h-10 text-muted font-mono text-[11px] underline">
+                      Reenviar código
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -395,6 +470,54 @@ export default function ProfileView({
               <Check className="w-4 h-4 stroke-[3]" /> SALVAR ALTERAÇÕES DO PERFIL
             </button>
           </form>
+
+          {/* PRIVACIDADE E NOTIFICAÇÕES */}
+          <div className="glass p-6 rounded-none border-2 border-white/12 mt-6 space-y-4">
+            <div className="flex justify-between items-start border-b border-line pb-3">
+              <div>
+                <h2 className="text-white font-black uppercase italic tracking-wider text-sm flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-[#00FF41]" /> Privacidade e notificações
+                </h2>
+                <p className="text-[10px] text-muted uppercase font-mono mt-0.5">Você decide o que autoriza</p>
+              </div>
+              <span className={`font-mono text-[9px] font-bold uppercase ${emailOptIn ? "text-[#00FF41]" : "text-muted"}`}>{emailOptIn ? "E-mails ligados" : "E-mails desligados"}</span>
+            </div>
+            <div className="border border-[#00FF41]/30 bg-[#00FF41]/5 p-3 text-[13px] text-[#cfcfcf] flex gap-2">
+              <Check className="w-4 h-4 text-[#00FF41] flex-none mt-0.5" />
+              <span>
+                Termos de uso e Política de privacidade aceitos em{" "}
+                <b className="text-white">{termsAcceptedAt ? new Date(termsAcceptedAt).toLocaleDateString("pt-BR") : "—"}</b>.{" "}
+                <button type="button" onClick={onOpenPolicy} className="text-[#00FF41] font-mono text-[11px] font-bold uppercase">Ler a política</button>
+              </span>
+            </div>
+            <div className="flex justify-between items-center gap-3 border-t border-line pt-4">
+              <div>
+                <b className="text-white text-sm block">Lembretes por e-mail</b>
+                <small className="text-muted text-xs block mt-0.5">
+                  Autorizo o PULSO a me avisar por e-mail quando eu ficar 2 dias sem marcar ou 7 dias sem aparecer. Os e-mails chegam entre 9h e 18h. Posso desligar quando quiser.
+                </small>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={emailOptIn}
+                aria-label="Lembretes por e-mail"
+                onClick={() => onToggleEmails(!emailOptIn)}
+                className={`relative w-[52px] h-[30px] rounded-full flex-none transition ${emailOptIn ? "bg-[#00FF41]" : "bg-[#333]"}`}
+              >
+                <span className={`absolute top-[3px] w-6 h-6 rounded-full transition-all ${emailOptIn ? "left-[25px] bg-black" : "left-[3px] bg-white"}`} />
+              </button>
+            </div>
+            <div className="flex justify-between items-center gap-3 border-t border-line pt-4">
+              <div>
+                <b className="text-white text-sm block">Baixar meus dados</b>
+                <small className="text-muted text-xs block mt-0.5">Tudo o que o PULSO guarda sobre você, num arquivo.</small>
+              </div>
+              <button type="button" onClick={exportData} disabled={exporting} className="min-h-11 px-4 border border-line text-white font-mono text-[11px] font-bold uppercase disabled:opacity-50">
+                {exporting ? "…" : "Baixar"}
+              </button>
+            </div>
+          </div>
 
           {/* DANGER ZONE / DELETE ACCOUNT */}
           <div className="glass p-6 rounded-none space-y-4 border-2 border-red-500/30 bg-red-950/10 mt-6 text-left">

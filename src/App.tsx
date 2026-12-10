@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import MotionBackground from "./components/MotionBackground";
 import CalendarSection from "./components/CalendarSection";
 import DashboardView from "./components/DashboardView";
@@ -27,7 +27,10 @@ import PasswordStrengthIndicator from "./components/PasswordStrengthIndicator";
 import { checkPasswordStrength } from "./lib/passwordUtils";
 import ForgotPassword from "./components/ForgotPassword";
 import { getToken, setToken, UNAUTHORIZED_EVENT } from "./lib/session";
-import { localDateStr, addDays } from "./lib/dates";
+import { localDateStr } from "./lib/dates";
+import { computeStats, DayMark } from "./lib/checkinRules";
+import NotificationsPanel, { AppNotification } from "./components/NotificationsPanel";
+import { PolicyModal, TermsModal, PrivacyBanner, ConsentChecks } from "./components/Consent";
 
 export default function App() {
   const [activeView, setActiveView] = useState<string>("dashboard");
@@ -50,10 +53,20 @@ export default function App() {
   });
 
   // State elements
-  // Check-in diário: o servidor guarda a data do último check-in
-  const [lastCheckinDate, setLastCheckinDate] = useState<string | null>(() => localStorage.getItem("pulso_last_checkin") || null);
-  const [rawStreak, setRawStreak] = useState<number>(() => parseInt(localStorage.getItem("pulso_streak_count") || "0") || 0);
+  // Check-in diário: treino (t) / folga (f) / faltei (x) por dia
+  const [marks, setMarks] = useState<Record<string, DayMark>>({});
+  const [checkinStart, setCheckinStart] = useState<string | null>(null);
+  const [legacyBest, setLegacyBest] = useState(0);
   const [todayStr, setTodayStr] = useState<string>(() => localDateStr());
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [emailOptIn, setEmailOptIn] = useState(false);
+  const [termsOk, setTermsOk] = useState(true);
+  const [termsAcceptedAt, setTermsAcceptedAt] = useState<string | null>(null);
+  const [showPolicy, setShowPolicy] = useState(false);
+  const [privacyOk, setPrivacyOk] = useState(() => localStorage.getItem("pulso_privacy_ok") === "1");
+  const [authAcceptTerms, setAuthAcceptTerms] = useState(false);
+  const [authEmailOptIn, setAuthEmailOptIn] = useState(false);
 
   // Vira o dia sozinho (meia-noite, ou quando o app volta a ficar aberto)
   useEffect(() => {
@@ -68,25 +81,33 @@ export default function App() {
     };
   }, []);
 
-  const checkedInToday = lastCheckinDate === todayStr;
-  // A sequência só vale se o último check-in foi hoje ou ontem
-  const streakAlive =
-    lastCheckinDate === todayStr ||
-    lastCheckinDate === addDays(todayStr, -1) ||
-    (!lastCheckinDate && rawStreak > 0); // contas antigas, ainda sem data salva
-  const streakCount = streakAlive ? rawStreak : 0;
+  const stats = useMemo(() => computeStats(todayStr, marks, checkinStart, legacyBest), [todayStr, marks, checkinStart, legacyBest]);
+  const todayMark = marks[todayStr] || null;
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const applyCheckinState = (u: any) => {
-    const streak = parseInt(u?.streak_count) || 0;
-    const last = u?.last_checkin_date || null;
-    setRawStreak(streak);
-    setLastCheckinDate(last);
-    localStorage.setItem("pulso_streak_count", String(streak));
-    if (last) localStorage.setItem("pulso_last_checkin", last);
-    else localStorage.removeItem("pulso_last_checkin");
+  const applyProfile = (u: any) => {
+    setProfileName(u.name || "");
+    setProfileEmail(u.email || "");
+    setProfileBirthDate(u.birth_date || "");
+    setProfileHeight(u.height || 175);
+    setTargetWeight(u.target_weight || 75.0);
+    setCheckinStart(u.checkin_start || null);
+    setLegacyBest(parseInt(u.streak_count) || 0);
+    setEmailOptIn(Boolean(u.email_opt_in));
+    setTermsOk(u.terms_ok !== false);
+    setTermsAcceptedAt(u.terms_accepted_at || null);
+    localStorage.setItem("pulso_profile_name", u.name || "");
+    localStorage.setItem("pulso_profile_email", u.email || "");
   };
-  const [isEditingStreak, setIsEditingStreak] = useState(false);
-  const [streakInput, setStreakInput] = useState("");
+
+  const loadNotifications = async () => {
+    try {
+      const r = await fetch("/api/notifications");
+      if (r.ok) setNotifications(await r.json());
+    } catch (e) {
+      console.error(e);
+    }
+  };
   const [profileName, setProfileName] = useState(() => {
     return localStorage.getItem("pulso_profile_name") || "";
   });
@@ -141,14 +162,13 @@ export default function App() {
         const rProfile = await fetch("/api/users/profile");
         if (rProfile.ok) {
           const u = await rProfile.json();
-          setProfileName(u.name || "");
-          setProfileEmail(u.email || "");
-          setProfileBirthDate(u.birth_date || "");
-          setProfileHeight(u.height || 175);
-          setTargetWeight(u.target_weight || 75.0);
-          applyCheckinState(u);
+          applyProfile(u);
         }
       }
+
+      const rCk = await fetch("/api/checkins");
+      if (rCk.ok) setMarks(await rCk.json());
+      await loadNotifications();
 
       const rRem = await fetch(`/api/reminders${emailParam}`);
       if (rRem.ok) setReminders(await rRem.json());
@@ -364,47 +384,86 @@ export default function App() {
     }
   };
 
-  const handleCheckinToday = async () => {
+  // Marca treino / folga / faltei (ou limpa) em hoje ou nos 2 dias anteriores
+  const handleSetDay = async (date: string, status: DayMark | null) => {
     const today = localDateStr();
     setTodayStr(today);
-    if (lastCheckinDate === today) {
-      showToastNotification("Seu check-in de hoje já foi garantido.");
-      return;
-    }
-    // Atualiza na hora; o servidor confirma a sequência
-    const prev = { streak: rawStreak, last: lastCheckinDate };
-    const optimistic = lastCheckinDate === addDays(today, -1) || (!lastCheckinDate && rawStreak > 0) ? rawStreak + 1 : 1;
-    applyCheckinState({ streak_count: optimistic, last_checkin_date: today });
+    const prev = marks;
+    const next = { ...marks };
+    if (status) next[date] = status;
+    else delete next[date];
+    setMarks(next);
     try {
-      const res = await fetch("/api/users/checkin", {
-        method: "POST",
+      const res = await fetch("/api/checkins", {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ date: today })
+        body: JSON.stringify({ date, status, today })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Erro ao registrar check-in.");
-      applyCheckinState(data);
-      showToastNotification(`Check-in confirmado! ${data.streak_count} dia${data.streak_count === 1 ? "" : "s"} seguido${data.streak_count === 1 ? "" : "s"}.`);
+      if (!res.ok) throw new Error(data.error || "Erro ao salvar o dia.");
+      setMarks(data.marks || next);
+      if (data.newMedals?.length) {
+        showToastNotification(`🏅 Nova medalha: ${data.newMedals.join(", ")}!`);
+        loadNotifications();
+      } else {
+        const msg: Record<string, string> = {
+          t: "Check-in confirmado! 💪",
+          f: "Folga marcada. Descanse.",
+          x: "Falta registrada. Amanhã é um novo começo."
+        };
+        showToastNotification(status ? msg[status] : "Marcação removida.");
+      }
     } catch (e: any) {
       console.error(e);
-      applyCheckinState({ streak_count: prev.streak, last_checkin_date: prev.last });
-      showToastNotification(e?.message || "Erro ao registrar check-in.");
+      setMarks(prev);
+      showToastNotification(e?.message || "Erro ao salvar o dia.");
     }
   };
 
-  const handleUndoCheckin = async () => {
-    const today = localDateStr();
-    if (lastCheckinDate !== today) return;
-    try {
-      const res = await fetch(`/api/users/checkin?date=${today}`, { method: "DELETE" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Erro ao desfazer check-in.");
-      applyCheckinState(data);
-      showToastNotification("Check-in desfeito.");
-    } catch (e: any) {
-      console.error(e);
-      showToastNotification(e?.message || "Erro ao desfazer check-in.");
+  const handleOpenNotification = async (n: AppNotification) => {
+    setNotifications((list) => list.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+    fetch("/api/notifications/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: n.id }) }).catch(() => {});
+    if (n.go) {
+      setActiveView(n.go);
+      setShowNotifications(false);
     }
+  };
+  const handleReadAll = async () => {
+    setNotifications((list) => list.map((x) => ({ ...x, read: true })));
+    fetch("/api/notifications/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+  };
+  const handleClearNotifications = async () => {
+    setNotifications([]);
+    fetch("/api/notifications", { method: "DELETE" }).catch(() => {});
+    showToastNotification("Notificações apagadas.");
+  };
+
+  const handleToggleEmails = async (on: boolean) => {
+    setEmailOptIn(on);
+    try {
+      const res = await fetch("/api/users/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emailOptIn: on })
+      });
+      if (!res.ok) throw new Error();
+      showToastNotification(on ? "Lembretes por e-mail autorizados." : "Lembretes por e-mail desligados.");
+    } catch {
+      setEmailOptIn(!on);
+      showToastNotification("Não foi possível salvar. Tente de novo.");
+    }
+  };
+
+  const handleAcceptTerms = async (emailOpt: boolean) => {
+    const res = await fetch("/api/users/terms", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accept: true, emailOptIn: emailOpt })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Erro ao registrar o aceite.");
+    applyProfile(data);
+    showToastNotification("Termos aceitos. Bons treinos!");
   };
 
   const handleUpdateTargetWeight = async (weight: number) => {
@@ -429,51 +488,35 @@ export default function App() {
     showToastNotification(`Objetivo de peso atualizado para ${weight} kg!`);
   };
 
-  const handleUpdateProfile = async (
-    name: string,
-    email: string,
-    birthDate: string,
-    height: number,
-    password?: string,
-    currentPassword?: string
-  ): Promise<boolean> => {
-    setProfileName(name);
-    setProfileEmail(email);
-    setProfileBirthDate(birthDate);
-    setProfileHeight(height);
-    
-    localStorage.setItem("pulso_profile_name", name);
-    localStorage.setItem("pulso_profile_email", email);
-    localStorage.setItem("pulso_profile_birth_date", birthDate);
-    localStorage.setItem("pulso_profile_height", height.toString());
-
+  const handleUpdateProfile = async (name: string, _email: string, birthDate: string, height: number): Promise<boolean> => {
     try {
       const res = await fetch("/api/users/profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: profileEmail || email,
-          name,
-          birthDate,
-          height,
-          password: password || undefined,
-          currentPassword: password ? currentPassword : undefined
-        })
+        body: JSON.stringify({ name, birthDate, height })
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        if (data.token) setToken(data.token);
-        showToastNotification(password ? "Senha alterada! Outros aparelhos vão pedir login de novo." : "Perfil salvo no banco de dados com sucesso!");
+        applyProfile(data);
+        localStorage.setItem("pulso_profile_birth_date", data.birth_date || "");
+        localStorage.setItem("pulso_profile_height", String(data.height || height));
+        showToastNotification("Perfil salvo!");
         return true;
-      } else {
-        showToastNotification(data.error || "Erro ao salvar perfil no banco.");
-        return false;
       }
+      showToastNotification(data.error || "Erro ao salvar perfil.");
+      return false;
     } catch (e) {
       console.error(e);
-      showToastNotification("Erro ao conectar com o banco de dados.");
+      showToastNotification("Erro ao conectar com o servidor.");
       return false;
     }
+  };
+
+  // Troca de senha concluída (com código): este aparelho recebe um token novo
+  const handlePasswordChanged = (data: any) => {
+    if (data?.token) setToken(data.token);
+    loadNotifications();
+    showToastNotification("Senha alterada! Outros aparelhos vão pedir login de novo.");
   };
 
   const handleLogout = (message = "Sessão encerrada com sucesso.") => {
@@ -494,8 +537,9 @@ export default function App() {
     setProfileEmail("");
     setProfileBirthDate("");
     setProfileHeight(175);
-    setRawStreak(0);
-    setLastCheckinDate(null);
+    setMarks({});
+    setCheckinStart(null);
+    setNotifications([]);
     setIsLoggedIn(false);
 
     // Reset data states so no data bleeds into next session
@@ -548,8 +592,9 @@ export default function App() {
     setProfileBirthDate("");
     setProfileHeight(175);
     setTargetWeight(75.0);
-    setRawStreak(0);
-    setLastCheckinDate(null);
+    setMarks({});
+    setCheckinStart(null);
+    setNotifications([]);
     setIsLoggedIn(false);
 
     // Reset data states
@@ -578,6 +623,15 @@ export default function App() {
         return;
       }
 
+      if (!authAcceptTerms) {
+        showToastNotification("Para criar a conta, aceite os Termos de uso e a Política de privacidade.");
+        return;
+      }
+      if (authPassword.length < 6) {
+        showToastNotification("A senha deve ter pelo menos 6 caracteres.");
+        return;
+      }
+
       const pwdCheck = checkPasswordStrength(authPassword, authBirthDateInput);
       if (!pwdCheck.isValid) {
         if (!pwdCheck.hasTwoNumbers) {
@@ -603,7 +657,10 @@ export default function App() {
             email: authEmail,
             password: authPassword,
             birthDate: authBirthDateInput,
-            height: authHeightInput
+            height: authHeightInput,
+            acceptTerms: authAcceptTerms,
+            emailOptIn: authEmailOptIn,
+            today: localDateStr()
           })
         });
 
@@ -625,7 +682,7 @@ export default function App() {
           setProfileBirthDate(data.birth_date || authBirthDateInput);
           setProfileHeight(data.height || parseInt(authHeightInput));
           setTargetWeight(data.target_weight || 75.0);
-          applyCheckinState(data);
+          applyProfile(data);
 
           localStorage.setItem("pulso_profile_name", data.name);
           localStorage.setItem("pulso_profile_email", data.email);
@@ -685,7 +742,7 @@ export default function App() {
           setProfileBirthDate(data.birth_date || "");
           setProfileHeight(data.height || 175);
           setTargetWeight(data.target_weight || 75.0);
-          applyCheckinState(data);
+          applyProfile(data);
 
           localStorage.setItem("pulso_profile_name", data.name);
           localStorage.setItem("pulso_profile_email", data.email);
@@ -888,6 +945,16 @@ export default function App() {
                 )}
               </div>
 
+              {authMode === "signup" && (
+                <ConsentChecks
+                  terms={authAcceptTerms}
+                  mail={authEmailOptIn}
+                  onTerms={setAuthAcceptTerms}
+                  onMail={setAuthEmailOptIn}
+                  onOpenPolicy={() => setShowPolicy(true)}
+                />
+              )}
+
               <button
                 type="submit"
                 className="w-full bg-[#00FF41] text-black font-extrabold py-2.5 rounded-xl text-xs hover:bg-lime transition uppercase tracking-wider font-mono"
@@ -989,98 +1056,14 @@ export default function App() {
           </nav>
 
           <div className="side-bottom mt-auto pt-4 space-y-4">
-            <div className="streak-card p-4 rounded-xl bg-lime/5 border border-lime/30 space-y-2">
-              {isEditingStreak ? (
-                <form 
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const val = parseInt(streakInput);
-                    if (!isNaN(val) && val >= 0) {
-                      const today = localDateStr();
-                      // Mantém a sequência viva: hoje se já fez, senão ontem
-                      const last = val === 0 ? null : checkedInToday ? today : addDays(today, -1);
-                      applyCheckinState({ streak_count: val, last_checkin_date: last });
-                      fetch("/api/users/profile", {
-                        method: "PUT",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ streakCount: val, lastCheckinDate: last })
-                      }).catch((err) => console.error(err));
-                      setIsEditingStreak(false);
-                      showToastNotification("Sequência de check-in atualizada!");
-                    } else {
-                      showToastNotification("Valor inválido.");
-                    }
-                  }}
-                  className="space-y-2 font-mono text-xs text-left"
-                >
-                  <div className="flex justify-between items-center">
-                    <span className="text-[9px] uppercase tracking-wider text-lime/80 font-bold">Editar Sequência</span>
-                    <button 
-                      type="button" 
-                      onClick={() => setIsEditingStreak(false)} 
-                      className="text-[9px] text-muted hover:text-white uppercase font-bold"
-                    >
-                      [CANCELAR]
-                    </button>
-                  </div>
-                  
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-muted uppercase block">Dias seguidos:</label>
-                    <input 
-                      type="number"
-                      min="0"
-                      value={streakInput}
-                      onChange={(e) => setStreakInput(e.target.value)}
-                      className="bg-black border border-line text-white px-2 py-1 w-full outline-none focus:border-lime text-xs font-mono"
-                      required
-                    />
-                  </div>
-
-                  <button 
-                    type="submit" 
-                    className="w-full bg-[#00FF41] hover:bg-white text-black font-bold uppercase text-[9px] py-1.5 transition"
-                  >
-                    SALVAR
-                  </button>
-                </form>
-              ) : (
-                <>
-                  <div className="flex justify-between items-center">
-                    <p className="font-mono text-[9px] uppercase tracking-wider text-lime/80 font-bold">Sequência atual</p>
-                    <button 
-                      type="button" 
-                      onClick={() => {
-                        setStreakInput(streakCount.toString());
-                        setIsEditingStreak(true);
-                      }}
-                      className="text-[9px] font-mono text-lime hover:underline uppercase font-bold"
-                    >
-                      [EDITAR]
-                    </button>
-                  </div>
-                  <div className="streak-number text-3xl font-black italic text-lime tracking-tighter uppercase mt-1">
-                    {streakCount.toString().padStart(2, "0")} <span className="text-xs font-bold tracking-normal not-italic text-white">dias</span>
-                  </div>
-                  
-                  {/* Today check-in status */}
-                  <div className="mt-2 pt-2 border-t border-line/20 flex justify-between items-center text-left">
-                    <span className="text-[9px] font-mono text-muted uppercase">Hoje:</span>
-                    <button
-                      type="button"
-                      onClick={() => (checkedInToday ? handleUndoCheckin() : handleCheckinToday())}
-                      className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded transition ${
-                        checkedInToday 
-                          ? "bg-[#00FF41]/20 text-[#00FF41] border border-[#00FF41]/30 hover:bg-[#00FF41]/30" 
-                          : "bg-white/5 text-muted border border-line hover:bg-white/10"
-                      }`}
-                    >
-                      {checkedInToday ? "CONCLUÍDO ✓" : "NÃO FEITO"}
-                    </button>
-                  </div>
-
-                  <span className="text-[10px] text-muted block mt-1">Seu melhor ritmo começa hoje.</span>
-                </>
-              )}
+            <div className="streak-card p-4 rounded-xl bg-lime/5 border border-lime/30 space-y-1">
+              <p className="font-mono text-[9px] uppercase tracking-wider text-lime/80 font-bold">Sequência atual</p>
+              <div className="streak-number text-3xl font-black italic text-lime tracking-tighter uppercase">
+                {stats.streak.toString().padStart(2, "0")} <span className="text-xs font-bold tracking-normal not-italic text-white">{stats.streak === 1 ? "dia" : "dias"}</span>
+              </div>
+              <p className="text-[10px] text-muted font-mono uppercase">
+                Recorde: {stats.best} · Hoje: {todayMark === "t" ? "treino ✓" : todayMark === "f" ? "folga" : todayMark === "x" ? "faltou" : "em aberto"}
+              </p>
             </div>
 
             <div 
@@ -1096,7 +1079,7 @@ export default function App() {
               </div>
               <div>
                 <b className="text-white text-xs block font-bold uppercase tracking-wide">{profileName}</b>
-                <span className="text-muted text-[10px] block mt-0.5">Plano Pro · {checkedInToday ? "5/5" : "4/5"} treinos</span>
+                <span className="text-muted text-[10px] block mt-0.5">{stats.total} check-ins · {stats.medals.filter((m) => m.unlocked).length} medalhas</span>
               </div>
             </div>
           </div>
@@ -1156,6 +1139,19 @@ export default function App() {
               </div>
             </div>
 
+            <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowNotifications(true)}
+              className="relative w-10 h-10 border border-line bg-black/20 text-white flex items-center justify-center hover:text-[#00FF41] transition"
+              aria-label={unreadCount ? `Notificações: ${unreadCount} novas` : "Notificações"}
+            >
+              <Bell className="w-4 h-4" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#00FF41] text-black font-mono font-extrabold text-[10px] flex items-center justify-center">
+                  {unreadCount > 9 ? "9+" : unreadCount}
+                </span>
+              )}
+            </button>
             <button 
               onClick={() => {
                 setActiveView("perfil");
@@ -1172,6 +1168,7 @@ export default function App() {
               </div>
               <span className="text-[10px] tracking-wider uppercase font-mono">Conta</span>
             </button>
+            </div>
           </div>
 
           {/* HEADER TOPBAR */}
@@ -1192,18 +1189,16 @@ export default function App() {
 
             <div className="top-actions flex items-center gap-3">
               <button 
-                onClick={() => {
-                  const pending = reminders.filter(r => !r.completed);
-                  if (pending.length > 0) {
-                    showToastNotification(`Você possui ${pending.length} lembrete(s) ativos pendentes.`);
-                  } else {
-                    showToastNotification("Tudo limpo! Nenhum alerta pendente.");
-                  }
-                }}
-                className="icon-button w-9 h-9 rounded-none border border-line bg-black/20 text-white flex items-center justify-center hover:text-lime transition"
-                aria-label="Notificações"
+                onClick={() => setShowNotifications(true)}
+                className="relative icon-button w-9 h-9 rounded-none border border-line bg-black/20 text-white flex items-center justify-center hover:text-lime transition"
+                aria-label={unreadCount ? `Notificações: ${unreadCount} novas` : "Notificações"}
               >
                 <Bell className="w-4 h-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#00FF41] text-black font-mono font-extrabold text-[10px] flex items-center justify-center">
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </span>
+                )}
               </button>
               
               <button 
@@ -1231,10 +1226,12 @@ export default function App() {
                 meals={meals}
                 weightLogs={weightLogs}
                 onToggleReminder={handleToggleReminder}
-                onCheckinToday={handleCheckinToday}
-                checkedInToday={checkedInToday}
+                marks={marks}
+                checkinStart={checkinStart}
+                today={todayStr}
+                stats={stats}
+                onSetDay={handleSetDay}
                 onNavigate={(v) => setActiveView(v)}
-                streakCount={streakCount}
                 targetWeight={targetWeight}
                 onUpdateTargetWeight={handleUpdateTargetWeight}
               />
@@ -1253,6 +1250,10 @@ export default function App() {
                 onAddMeal={handleAddMeal}
                 onDeleteMeal={handleDeleteMeal}
                 toast={showToastNotification}
+                marks={marks}
+                checkinStart={checkinStart}
+                today={todayStr}
+                onSetDay={handleSetDay}
               />
             )}
 
@@ -1297,6 +1298,11 @@ export default function App() {
                 onLogout={() => handleLogout()}
                 onDeleteAccount={handleDeleteAccount}
                 toast={showToastNotification}
+                emailOptIn={emailOptIn}
+                onToggleEmails={handleToggleEmails}
+                termsAcceptedAt={termsAcceptedAt}
+                onOpenPolicy={() => setShowPolicy(true)}
+                onPasswordChanged={handlePasswordChanged}
               />
             )}
           </div>
@@ -1376,6 +1382,29 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {showNotifications && (
+        <NotificationsPanel
+          items={notifications}
+          onClose={() => setShowNotifications(false)}
+          onOpen={handleOpenNotification}
+          onReadAll={handleReadAll}
+          onClear={handleClearNotifications}
+        />
+      )}
+      {isLoggedIn && !termsOk && (
+        <TermsModal name={profileName} onAccept={handleAcceptTerms} onLogout={() => handleLogout()} onOpenPolicy={() => setShowPolicy(true)} />
+      )}
+      {!privacyOk && (
+        <PrivacyBanner
+          onOk={() => {
+            localStorage.setItem("pulso_privacy_ok", "1");
+            setPrivacyOk(true);
+          }}
+          onOpenPolicy={() => setShowPolicy(true)}
+        />
+      )}
+      {showPolicy && <PolicyModal onClose={() => setShowPolicy(false)} />}
 
       {/* TOAST SYSTEM */}
       <div 

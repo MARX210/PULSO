@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Reminder, Workout, Meal, WeightLog } from "../types";
-import { Bell, Check, Dumbbell, Apple, ArrowRight, Award, Flame } from "lucide-react";
+import { Bell, Check, ArrowRight, X } from "lucide-react";
+import { DayMark, Medal, dayStatus, shiftDay, weekStart, PENDING_DAYS } from "../lib/checkinRules";
 
 interface DashboardViewProps {
   reminders: Reminder[];
@@ -8,10 +9,12 @@ interface DashboardViewProps {
   meals: Meal[];
   weightLogs: WeightLog[];
   onToggleReminder: (id: number, completed: boolean) => Promise<void>;
-  onCheckinToday: () => void;
-  checkedInToday: boolean;
+  marks: Record<string, DayMark>;
+  checkinStart: string | null;
+  today: string;
+  stats: { streak: number; best: number; total: number; weeksRow: number; weeksTotal: number; medals: Medal[] };
+  onSetDay: (date: string, status: DayMark | null) => void;
   onNavigate: (view: string) => void;
-  streakCount: number;
   targetWeight: number;
   onUpdateTargetWeight: (weight: number) => void;
 }
@@ -22,22 +25,49 @@ export default function DashboardView({
   meals,
   weightLogs,
   onToggleReminder,
-  onCheckinToday,
-  checkedInToday,
+  marks,
+  checkinStart,
+  today,
+  stats,
+  onSetDay,
   onNavigate,
-  streakCount,
   targetWeight,
   onUpdateTargetWeight
 }: DashboardViewProps) {
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [goalInput, setGoalInput] = useState(targetWeight.toString());
+  const [showRetro, setShowRetro] = useState(false);
+  const [shareMsg, setShareMsg] = useState("");
 
-  // Get today's date in YYYY-MM-DD
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const todayStr = `${year}-${month}-${day}`;
+  const todayStr = today;
+  const todayMark = marks[today] || null;
+  const fresh = !Object.keys(marks).length;
+
+  // Semana atual (segunda a domingo) com o status de cada dia
+  const ws = weekStart(today);
+  const DOW = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"];
+  const weekDays = DOW.map((label, i) => {
+    const k = shiftDay(ws, i);
+    return { label, k, num: Number(k.slice(8)), st: dayStatus(k, today, marks, checkinStart) };
+  });
+  const weekCount = {
+    t: weekDays.filter((d) => d.st === "done").length,
+    f: weekDays.filter((d) => d.st === "rest").length,
+    x: weekDays.filter((d) => d.st === "skip" || d.st === "miss").length
+  };
+  const pendingDays = Array.from({ length: PENDING_DAYS }, (_, i) => shiftDay(today, -(i + 1))).filter(
+    (k) => dayStatus(k, today, marks, checkinStart) === "pend"
+  );
+  const oldestPending = pendingDays[pendingDays.length - 1];
+  const recentlyBroke =
+    stats.streak === 0 &&
+    Array.from({ length: 7 }, (_, i) => dayStatus(shiftDay(today, -i), today, marks, checkinStart)).some((s) => s === "skip" || s === "miss");
+  const medalsGot = stats.medals.filter((m) => m.unlocked).length;
+  const weekRange = `${Number(ws.slice(8))}–${Number(shiftDay(ws, 6).slice(8))} ${new Date(shiftDay(ws, 6) + "T12:00")
+    .toLocaleDateString("pt-BR", { month: "short" })
+    .replace(".", "")
+    .toUpperCase()}`;
+  const year = today.slice(0, 4);
 
   // Filter uncompleted reminders from today or any past date
   const activeAlerts = reminders.filter(r => !r.completed && r.date <= todayStr);
@@ -60,62 +90,6 @@ export default function DashboardView({
   const currentWeight = sortedWeights.length > 0 ? sortedWeights[sortedWeights.length - 1].weight : 0;
   const initialWeight = sortedWeights.length > 0 ? sortedWeights[0].weight : 0;
   const weightChange = currentWeight - initialWeight;
-
-  // Get current week days (Monday to Sunday) based on today's date
-  const getCurrentWeekDays = () => {
-    const today = new Date();
-    const dayOfWeek = today.getDay(); // 0 is Sunday, 1 is Monday
-    const distanceToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-    const monday = new Date(today);
-    monday.setDate(today.getDate() + distanceToMonday);
-
-    const labels = ["S", "T", "Q", "Q", "S", "S", "D"];
-    const days = [];
-
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + i);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const dayNum = String(d.getDate()).padStart(2, '0');
-      const dateStr = `${y}-${m}-${dayNum}`;
-      days.push({
-        label: labels[i],
-        date: dateStr,
-        dayNum: d.getDate()
-      });
-    }
-    return days;
-  };
-
-  const currentWeekDays = getCurrentWeekDays();
-  const weekDates = currentWeekDays.map(w => w.date);
-
-  const weekWorkouts = workouts.filter(w => weekDates.includes(w.date));
-  const totalMinutes = weekWorkouts.reduce((acc, w) => acc + (w.exercises.length * 10 + 15), 0) + (checkedInToday ? 15 : 0);
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  const timeString = `${hours}H ${mins.toString().padStart(2, "0")}M`;
-
-  const constancyBars = currentWeekDays.map(day => {
-    const dayWorkout = workouts.find(w => w.date === day.date);
-    const hasWorkout = !!dayWorkout;
-    const isToday = day.date === todayStr;
-    const hasCheckin = isToday && checkedInToday;
-
-    let heightPct = 0;
-    if (hasWorkout) {
-      heightPct = Math.min(100, 30 + (dayWorkout.exercises.length * 15));
-    } else if (hasCheckin) {
-      heightPct = 25;
-    }
-
-    return {
-      label: day.label,
-      val: `${heightPct}%`,
-      active: isToday
-    };
-  });
 
   return (
     <div className="space-y-6 view-animate">
@@ -153,6 +127,42 @@ export default function DashboardView({
           </div>
         </div>
       )}
+
+      {/* AVISO DE CHECK-IN */}
+      {oldestPending ? (
+        <div className="border-2 border-[#FFC83D] bg-[#FFC83D]/5 p-4 flex gap-3 items-start">
+          <span className="w-9 h-9 flex-none bg-[#FFC83D] text-black font-black flex items-center justify-center">?</span>
+          <div className="flex-1">
+            <b className="text-white text-sm uppercase block">
+              Você não marcou {oldestPending === shiftDay(today, -1) ? "ontem" : new Date(oldestPending + "T12:00").toLocaleDateString("pt-BR", { weekday: "long" })}
+            </b>
+            <span className="text-[#cfcfcf] text-[13px] block mt-0.5">
+              Treinou, foi folga ou faltou? Sem marcar, sua sequência de {stats.streak} {stats.streak === 1 ? "dia" : "dias"} zera.
+            </span>
+            <div className="flex flex-wrap gap-2 mt-3">
+              <button onClick={() => onSetDay(oldestPending, "t")} className="flex-1 min-w-[80px] min-h-11 bg-[#00FF41] text-black font-mono font-extrabold text-[11px] uppercase">Treinei</button>
+              <button onClick={() => onSetDay(oldestPending, "f")} className="flex-1 min-w-[80px] min-h-11 border border-[#5AB0FF] text-[#5AB0FF] font-mono font-extrabold text-[11px] uppercase">Folga</button>
+              <button onClick={() => onSetDay(oldestPending, "x")} className="flex-1 min-w-[80px] min-h-11 border border-[#FF3E3E] text-[#FF3E3E] font-mono font-extrabold text-[11px] uppercase">Faltei</button>
+            </div>
+          </div>
+        </div>
+      ) : recentlyBroke ? (
+        <div className="border-2 border-[#FF3E3E] bg-[#FF3E3E]/5 p-4 flex gap-3 items-start">
+          <span className="w-9 h-9 flex-none bg-[#FF3E3E] text-white font-black flex items-center justify-center">!</span>
+          <div>
+            <b className="text-white text-sm uppercase block">Sua sequência zerou</b>
+            <span className="text-[#cfcfcf] text-[13px] block mt-0.5">Tudo bem — marque o dia de hoje e comece de novo. Seu recorde de {stats.best} {stats.best === 1 ? "dia" : "dias"} continua salvo.</span>
+          </div>
+        </div>
+      ) : fresh ? (
+        <div className="border-2 border-[#00FF41]/60 bg-[#00FF41]/5 p-4 flex gap-3 items-start">
+          <span className="w-9 h-9 flex-none bg-[#00FF41] text-black font-black flex items-center justify-center">✓</span>
+          <div>
+            <b className="text-white text-sm uppercase block">Bem-vindo ao PULSO</b>
+            <span className="text-[#cfcfcf] text-[13px] block mt-0.5">Todo dia, marque se treinou, se foi folga ou se faltou. Você monta o seu ritmo.</span>
+          </div>
+        </div>
+      ) : null}
 
       {/* 2. HERO CARD */}
       <section className="hero glass rounded-none overflow-hidden p-8 relative flex flex-col justify-between min-h-[310px] border-2 border-[#00FF41]/20">
@@ -194,59 +204,128 @@ export default function DashboardView({
       {/* 3. GRID PANELS */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         
-        {/* CHECK-IN CARD */}
-        <article className="glass p-6 rounded-none flex flex-col justify-between min-h-[230px] relative overflow-hidden group border-2 border-white/12">
-          <div className="absolute w-[155px] h-[155px] border-[20px] border-[#00FF41]/10 border-t-[#00FF41]/40 rounded-full -right-[48px] -bottom-[64px] -rotate-12 transition duration-700 group-hover:rotate-12" />
-          
-          {(() => {
-            const finalSessionsCount = streakCount === 0 
-              ? (checkedInToday ? 1 : 0) 
-              : (streakCount % 5 === 0 ? 5 : streakCount % 5);
-            const rhythmPct = finalSessionsCount * 20;
+        {/* HOJE */}
+        <article className="glass p-6 rounded-none flex flex-col border-2 border-white/12">
+          <div className="flex justify-between items-start border-b border-line pb-3 mb-3">
+            <div>
+              <h2 className="text-white font-black uppercase italic tracking-wider text-xs">HOJE</h2>
+              <p className="text-muted text-[11px] font-mono mt-1 uppercase">{new Date(today + "T12:00").toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })}</p>
+            </div>
+            <span className="font-mono text-[10px] uppercase text-[#00FF41] font-bold">{stats.streak} {stats.streak === 1 ? "dia" : "dias"} 🔥</span>
+          </div>
+          <b className="text-white text-sm uppercase">
+            {todayMark === "t" ? "Treino de hoje feito." : todayMark === "f" ? "Hoje é folga." : todayMark === "x" ? "Hoje ficou de fora." : "Como foi hoje?"}
+          </b>
+          <p className="text-muted text-[12px] mt-1">
+            {todayMark === "t"
+              ? "Mais um dia na conta. Bora!"
+              : todayMark === "f"
+              ? "Descanse. Folga também faz parte."
+              : todayMark === "x"
+              ? "Acontece. Amanhã é um novo começo."
+              : "Marque treino, folga ou falta — você decide o seu ritmo."}
+          </p>
+          {todayMark ? (
+            <>
+              <div
+                className={`mt-3 min-h-12 flex items-center justify-center font-mono font-extrabold text-xs uppercase tracking-wider border ${
+                  todayMark === "t" ? "bg-[#00FF41] text-black border-[#00FF41]" : todayMark === "f" ? "border-[#5AB0FF] text-[#5AB0FF]" : "border-[#FF3E3E] text-[#FF3E3E]"
+                }`}
+              >
+                {todayMark === "t" ? "Check-in feito ✓" : todayMark === "f" ? "Folga marcada" : "Falta registrada"}
+              </div>
+              <button onClick={() => onSetDay(today, null)} className="min-h-10 text-muted font-mono text-[11px] font-bold underline mt-1">
+                Desfazer o de hoje
+              </button>
+            </>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 mt-3">
+              <button onClick={() => onSetDay(today, "t")} className="col-span-2 min-h-12 bg-[#00FF41] text-black font-mono font-extrabold text-xs uppercase tracking-wider">
+                Fazer check-in
+              </button>
+              <button onClick={() => onSetDay(today, "f")} className="min-h-12 bg-[#5AB0FF]/10 border border-[#5AB0FF]/50 text-[#5AB0FF] font-mono font-extrabold text-xs uppercase">
+                Hoje é folga
+              </button>
+              <button onClick={() => onSetDay(today, "x")} className="min-h-12 bg-[#FF3E3E]/5 border border-[#FF3E3E]/50 text-[#FF3E3E] font-mono font-extrabold text-xs uppercase">
+                Faltei
+              </button>
+            </div>
+          )}
+        </article>
 
-            return (
-              <>
-                <div className="flex justify-between items-start border-b border-line pb-3 mb-3">
-                  <div>
-                    <h2 className="text-white font-black uppercase italic tracking-wider text-xs">RITMO DA SEMANA</h2>
-                    <p className="text-muted text-[11px] font-mono mt-1 uppercase">
-                      {finalSessionsCount} de 5 sessões concluídas
-                    </p>
-                  </div>
-                  <span className="font-mono text-[9px] uppercase tracking-widest text-[#00FF41] font-bold">{new Date().toLocaleDateString("pt-BR", { month: "short", year: "numeric" }).replace(".", "").replace(" de ", " ").toUpperCase()}</span>
+        {/* SUA SEMANA */}
+        <article className="glass p-6 rounded-none flex flex-col border-2 border-white/12">
+          <div className="flex justify-between items-start border-b border-line pb-3 mb-3">
+            <div>
+              <h2 className="text-white font-black uppercase italic tracking-wider text-xs">SUA SEMANA</h2>
+              <p className="text-muted text-[11px] font-mono mt-1 uppercase">De segunda a domingo</p>
+            </div>
+            <span className="font-mono text-[9px] uppercase tracking-widest text-[#00FF41] font-bold">{weekRange}</span>
+          </div>
+          <div className="grid grid-cols-7 gap-1.5">
+            {weekDays.map((d) => {
+              const cls: Record<string, string> = {
+                done: "bg-[#00FF41] border-[#00FF41] text-black",
+                rest: "bg-[#5AB0FF]/15 border-[#5AB0FF] text-[#5AB0FF]",
+                skip: "bg-[#FF3E3E]/15 border-[#FF3E3E] text-[#FF3E3E]",
+                miss: "border-[#FF3E3E] text-[#FF3E3E]",
+                pend: "border-dashed border-[#FFC83D] text-[#FFC83D]",
+                open: "border-white text-white border-2",
+                future: "border-line text-white/35",
+                before: "border-line text-white/35"
+              };
+              const sym: Record<string, string> = { done: "✓", rest: "F", skip: "×", miss: "×", pend: "?" };
+              return (
+                <div key={d.k} className="text-center">
+                  <div className={`aspect-square border flex items-center justify-center font-black text-sm ${cls[d.st]}`}>{sym[d.st] || d.num}</div>
+                  <small className="text-[9px] font-mono text-muted font-bold">{d.label}</small>
                 </div>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-3 gap-2 mt-4">
+            {[
+              ["Treinos", weekCount.t, "#00FF41"],
+              ["Folgas", weekCount.f, "#5AB0FF"],
+              ["Faltas", weekCount.x, "#FF3E3E"]
+            ].map(([l, n, c]) => (
+              <div key={l as string} className="border border-line p-2 text-center">
+                <b className="block text-2xl font-black italic leading-tight" style={{ color: c as string }}>{n}</b>
+                <small className="text-[9px] font-mono text-muted uppercase font-bold">{l}</small>
+              </div>
+            ))}
+          </div>
+        </article>
 
-                <div className="flex items-center gap-4 relative z-10">
-                  <div className="relative w-20 h-20 flex-none rounded-full flex items-center justify-center transition duration-300" 
-                       style={{ background: `conic-gradient(#00FF41 ${rhythmPct}%, rgba(255,255,255,0.1) 0)` }}>
-                    <div className="absolute inset-1.5 bg-[#111111] rounded-full" />
-                    <span className="relative text-xl font-sans font-black italic text-white">
-                      {rhythmPct}<small className="text-[10px] font-mono">%</small>
-                    </span>
-                  </div>
-
-                  <div className="flex-1">
-                    <b className="text-white text-xs block uppercase font-bold tracking-wide">{checkedInToday ? "Check-in garantido." : "Mantenha o embalo."}</b>
-                    <p className="text-muted text-[10px] leading-relaxed mt-1 font-mono uppercase">
-                      {checkedInToday ? "Presença marcada — continue construindo seu ritmo." : "Seu treino de hoje está pronto para começar."}
-                    </p>
-                    <button
-                      onClick={onCheckinToday}
-                      disabled={checkedInToday}
-                      className={`mt-3 w-full py-2.5 px-3 rounded-none text-[10px] font-black tracking-widest uppercase transition duration-200
-                        ${checkedInToday 
-                          ? "bg-[#00FF41] text-black cursor-not-allowed" 
-                          : "bg-[#00FF41]/10 border border-[#00FF41]/30 text-[#00FF41] hover:bg-[#00FF41] hover:text-black"
-                        }
-                      `}
-                    >
-                      {checkedInToday ? "CHECK-IN FEITO ✓" : "FAZER CHECK-IN"}
-                    </button>
-                  </div>
-                </div>
-              </>
-            );
-          })()}
+        {/* SEQUÊNCIA */}
+        <article className="glass p-6 rounded-none flex flex-col border-2 border-white/12">
+          <div className="border-b border-line pb-3 mb-3">
+            <h2 className="text-white font-black uppercase italic tracking-wider text-xs">SEQUÊNCIA</h2>
+            <p className="text-muted text-[11px] font-mono mt-1 uppercase">Folga não zera · falta zera</p>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="border border-line p-3">
+              <small className="text-[9px] font-mono text-muted uppercase font-bold block">Dias seguidos</small>
+              <b className="text-3xl font-black italic text-[#00FF41]">{String(stats.streak).padStart(2, "0")}</b> <span className="text-xs text-white">{stats.streak === 1 ? "dia" : "dias"}</span>
+            </div>
+            <div className="border border-line p-3">
+              <small className="text-[9px] font-mono text-muted uppercase font-bold block">Recorde</small>
+              <b className="text-3xl font-black italic text-[#00FF41]">{String(stats.best).padStart(2, "0")}</b> <span className="text-xs text-white">{stats.best === 1 ? "dia" : "dias"}</span>
+            </div>
+          </div>
+          <div className="mt-3 p-3 border border-[#00FF41]/30 bg-gradient-to-r from-[#00FF41]/10 to-transparent">
+            <b className="text-white text-sm italic uppercase block">
+              {stats.weeksRow ? `${stats.weeksRow} ${stats.weeksRow === 1 ? "semana ativa" : "semanas ativas"} seguidas 🔥` : "Treine esta semana para acender"}
+            </b>
+            <div className="flex flex-wrap gap-1 mt-2">
+              {Array.from({ length: Math.min(stats.weeksRow, 10) }).map((_, i) => (
+                <span key={i} className="w-5 h-5 bg-[#00FF41] text-black text-[10px] font-black flex items-center justify-center" style={{ clipPath: "polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%)" }}>
+                  ✓
+                </span>
+              ))}
+            </div>
+          </div>
+          <p className="text-muted text-[11px] mt-2">Semana ativa = pelo menos 1 treino de segunda a domingo.</p>
         </article>
 
         {/* NUTRITION RADAR */}
@@ -294,34 +373,6 @@ export default function DashboardView({
               <span className="text-muted text-[8px] font-mono block uppercase">Gordura</span>
               <b className="text-[#ff7f27] text-[11px] font-mono font-bold">{totalFat}g</b>
             </div>
-          </div>
-        </article>
-
-        {/* CONSTANCY BARS */}
-        <article className="glass p-6 rounded-none flex flex-col justify-between min-h-[230px] border-2 border-white/12">
-          <div className="flex justify-between items-start border-b border-line pb-3 mb-3">
-            <div>
-              <h2 className="text-white font-black uppercase italic tracking-wider text-xs">CONSTÂNCIA</h2>
-              <p className="text-muted text-[11px] font-mono mt-1 uppercase">Seu ritmo de foco nesta semana.</p>
-            </div>
-            <span className="font-mono text-[9px] uppercase tracking-widest text-[#00FF41] font-bold">{timeString}</span>
-          </div>
-
-          <div className="flex items-end justify-between h-24 gap-1.5">
-            {constancyBars.map((bar, idx) => (
-              <div key={idx} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
-                <div 
-                  className={`w-full rounded-none min-h-[6px] transition-all duration-300
-                    ${bar.active 
-                      ? "bg-[#00FF41]" 
-                      : "bg-white/15"
-                    }
-                  `} 
-                  style={{ height: bar.val }} 
-                />
-                <span className={`text-[9px] font-mono ${bar.active ? 'text-[#00FF41] font-bold' : 'text-muted'}`}>{bar.label}</span>
-              </div>
-            ))}
           </div>
         </article>
 
@@ -456,80 +507,95 @@ export default function DashboardView({
           })()}
         </div>
 
-        {/* ACHIEVEMENTS */}
-        <div className="glass p-6 rounded-none flex flex-col justify-between border-2 border-white/12">
-          <div className="border-b border-line pb-3 mb-3">
-            <h2 className="text-white font-black uppercase italic tracking-wider text-xs">CONQUISTAS</h2>
-            <p className="text-muted text-[11px] font-mono mt-1 uppercase">Recompensas por disciplina e hábitos.</p>
+        {/* CONQUISTAS */}
+        <div className="glass p-6 rounded-none flex flex-col border-2 border-white/12 lg:col-span-3">
+          <div className="flex justify-between items-start border-b border-line pb-3 mb-3">
+            <div>
+              <h2 className="text-white font-black uppercase italic tracking-wider text-xs">CONQUISTAS</h2>
+              <p className="text-muted text-[11px] font-mono mt-1 uppercase">Tudo fica salvo e vai somando</p>
+            </div>
+            <span className="font-mono text-[10px] uppercase text-[#00FF41] font-bold">{medalsGot}/{stats.medals.length} medalhas</span>
           </div>
-
-          <div className="space-y-3">
-            {/* Ritmo de Aço: 7 check-ins seguidos */}
-            {(() => {
-              const unlocked = streakCount >= 7;
-              return (
-                <div className={`flex items-center gap-3 ${unlocked ? "" : "opacity-60"}`}>
-                  <div className={`w-8 h-8 rounded-none font-black text-sm flex items-center justify-center ${unlocked ? "bg-[#00FF41] text-black" : "bg-white/10 text-muted"}`}>
-                    ✦
-                  </div>
-                  <div className="flex-1">
-                    <b className="text-white text-xs block uppercase font-bold">Ritmo de Aço</b>
-                    <span className="text-muted text-[10px] block uppercase font-mono">7 check-ins seguidos</span>
-                  </div>
-                  {unlocked ? (
-                    <span className="text-[9px] font-mono text-[#00FF41] bg-[#00FF41]/10 px-1.5 py-0.5 rounded-none border border-[#00FF41]/30 uppercase font-bold">DESBLOQ.</span>
-                  ) : (
-                    <span className="text-[9px] font-mono text-muted uppercase font-bold">{streakCount}/7</span>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Primeiro Marco: 10 sessões concluídas */}
-            {(() => {
-              const totalSessions = workouts.length;
-              const unlocked = totalSessions >= 10;
-              return (
-                <div className={`flex items-center gap-3 ${unlocked ? "" : "opacity-60"}`}>
-                  <div className={`w-8 h-8 rounded-none font-black text-sm flex items-center justify-center ${unlocked ? "bg-[#00FF41] text-black" : "bg-white/10 text-muted"}`}>
-                    ⌁
-                  </div>
-                  <div className="flex-1">
-                    <b className="text-white text-xs block uppercase font-bold">Primeiro Marco</b>
-                    <span className="text-muted text-[10px] block uppercase font-mono">10 sessões concluídas</span>
-                  </div>
-                  {unlocked ? (
-                    <span className="text-[9px] font-mono text-[#00FF41] bg-[#00FF41]/10 px-1.5 py-0.5 rounded-none border border-[#00FF41]/30 uppercase font-bold">DESBLOQ.</span>
-                  ) : (
-                    <span className="text-[9px] font-mono text-muted uppercase font-bold">{totalSessions}/10</span>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Inabalável: 30 check-ins seguidos */}
-            {(() => {
-              const unlocked = streakCount >= 30;
-              return (
-                <div className={`flex items-center gap-3 ${unlocked ? "" : "opacity-60"}`}>
-                  <div className={`w-8 h-8 rounded-none font-black text-sm flex items-center justify-center ${unlocked ? "bg-[#00FF41] text-black" : "bg-white/10 text-muted"}`}>
-                    ◈
-                  </div>
-                  <div className="flex-1">
-                    <b className="text-white text-xs block uppercase font-bold">Inabalável</b>
-                    <span className="text-muted text-[10px] block uppercase font-mono">30 check-ins seguidos</span>
-                  </div>
-                  {unlocked ? (
-                    <span className="text-[9px] font-mono text-[#00FF41] bg-[#00FF41]/10 px-1.5 py-0.5 rounded-none border border-[#00FF41]/30 uppercase font-bold">DESBLOQ.</span>
-                  ) : (
-                    <span className="text-[9px] font-mono text-muted uppercase font-bold">{streakCount}/30</span>
-                  )}
-                </div>
-              );
-            })()}
+          <div className="grid grid-cols-3 gap-2 mb-4">
+            {[
+              ["Check-ins", stats.total, "#fff"],
+              ["Maior sequência", stats.best, "#00FF41"],
+              ["Semanas ativas", stats.weeksTotal, "#fff"]
+            ].map(([l, n, c]) => (
+              <div key={l as string} className="border border-line p-2 text-center">
+                <b className="block text-2xl font-black italic" style={{ color: c as string }}>{n}</b>
+                <small className="text-[9px] font-mono text-muted uppercase font-bold">{l}</small>
+              </div>
+            ))}
           </div>
+          <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
+            {stats.medals.map((m) => (
+              <div key={m.id} className="flex-none w-[90px] text-center snap-start">
+                <svg viewBox="0 0 72 80" className={`w-[70px] h-[78px] mx-auto mb-1 ${m.unlocked ? "" : "grayscale opacity-25"}`} aria-hidden="true">
+                  <defs>
+                    <linearGradient id={`mg-${m.id}`} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stopColor={m.color} />
+                      <stop offset="1" stopColor="#111" />
+                    </linearGradient>
+                  </defs>
+                  <polygon points="36,2 70,21 70,59 36,78 2,59 2,21" fill={`url(#mg-${m.id})`} stroke={m.color} strokeWidth="2" />
+                  <polygon points="36,12 61,26 61,54 36,68 11,54 11,26" fill="#0A0A0A" opacity=".55" />
+                  <text x="36" y="47" textAnchor="middle" fontFamily="Space Grotesk" fontWeight="800" fontStyle="italic" fontSize={m.label.length > 2 ? 17 : 22} fill="#fff">
+                    {m.label}
+                  </text>
+                </svg>
+                <span className={`block text-[11px] leading-tight ${m.unlocked ? "text-white" : "text-muted"}`}>{m.name}</span>
+                <small className="text-[9px] font-mono text-muted">{m.unlocked ? "CONQUISTADA" : "BLOQUEADA"}</small>
+              </div>
+            ))}
+          </div>
+          <button onClick={() => { setShareMsg(""); setShowRetro(true); }} className="mt-3 min-h-12 bg-[#00FF41] text-black font-mono font-extrabold text-xs uppercase tracking-wider">
+            Ver minha retrospectiva {year}
+          </button>
         </div>
 
+        {showRetro && (
+          <div className="fixed inset-0 z-[60] bg-black/80 flex items-end sm:items-center justify-center" onClick={() => setShowRetro(false)}>
+            <div className="w-full sm:max-w-md bg-[#111] border border-line p-5 animate-fade" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Retrospectiva">
+              <div className="flex justify-between items-center">
+                <span className="font-mono text-[10px] uppercase text-[#00FF41] font-bold">PULSO · {year}</span>
+                <button onClick={() => setShowRetro(false)} className="w-11 h-11 flex items-center justify-center text-white" aria-label="Fechar"><X className="w-5 h-5" /></button>
+              </div>
+              <p className="text-3xl font-black italic uppercase leading-none text-white">Sua retrospectiva {year}</p>
+              <div className="grid grid-cols-2 gap-2 mt-4">
+                {[
+                  ["Check-ins", stats.total],
+                  ["Medalhas", medalsGot],
+                  ["Maior sequência", stats.best],
+                  ["Semanas ativas", stats.weeksTotal]
+                ].map(([l, n], i) => (
+                  <div key={l as string} className={`p-3 min-h-[104px] flex flex-col justify-between border-2 ${i === 1 ? "bg-[#00FF41] border-[#00FF41] text-black" : "border-white/12 text-white"}`}>
+                    <small className="font-mono text-[10px] uppercase font-bold">{l}</small>
+                    <b className="text-4xl font-black italic leading-none">{n}</b>
+                  </div>
+                ))}
+              </div>
+              <button
+                onClick={async () => {
+                  const txt = `Minha retrospectiva PULSO ${year}: ${stats.total} check-ins e maior sequência de ${stats.best} dias! 💪`;
+                  try {
+                    if (navigator.share) await navigator.share({ text: txt });
+                    else {
+                      await navigator.clipboard.writeText(txt);
+                      setShareMsg("Texto copiado — cole no seu story.");
+                    }
+                  } catch {
+                    setShareMsg(txt);
+                  }
+                }}
+                className="w-full mt-4 min-h-12 bg-[#00FF41] text-black font-mono font-extrabold text-xs uppercase tracking-wider"
+              >
+                Compartilhar
+              </button>
+              {shareMsg && <p className="text-muted text-xs text-center mt-2">{shareMsg}</p>}
+            </div>
+          </div>
+        )}
       </div>
 
     </div>

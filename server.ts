@@ -5,7 +5,22 @@ import dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 dotenv.config();
 
-import { db, publicUser, UserRecord } from "./server/db.js";
+import { db, publicUser, UserRecord, TERMS_VERSION } from "./server/db.js";
+import {
+  getCheckins,
+  setCheckin,
+  listNotifications,
+  addNotification,
+  markNotificationsRead,
+  clearNotifications,
+  getPasswordChange,
+  savePasswordChange,
+  bumpPasswordChangeAttempts,
+  deletePasswordChange,
+  usersWithEmailOptIn,
+  exportUserData
+} from "./server/features.js";
+import { computeStats, canMark, daysBetween, shiftDay, saoPauloToday, dayStatus } from "./src/lib/checkinRules.js";
 import {
   createToken,
   readToken,
@@ -19,7 +34,7 @@ import {
   SESSION_TTL_MS,
   RESET_TTL_MS
 } from "./server/auth.js";
-import { sendResetCodeEmail } from "./server/mailer.js";
+import { sendResetCodeEmail, sendPasswordChangeCode, sendPendingEmail, sendAwayEmail, appUrl } from "./server/mailer.js";
 
 export const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
@@ -59,7 +74,8 @@ const authResponse = (u: UserRecord) => ({ ...publicUser(u), token: sessionFor(u
   // Signup
   app.post("/api/auth/signup", async (req, res) => {
     try {
-      const { name, email, password, birthDate, height } = req.body || {};
+      const { name, email, password, birthDate, height, acceptTerms, emailOptIn, today } = req.body || {};
+      if (!acceptTerms) return res.status(400).json({ error: "Para criar a conta, aceite os termos." });
       if (!name || !email || !password) {
         return res.status(400).json({ error: "Nome, e-mail e senha são obrigatórios." });
       }
@@ -69,7 +85,14 @@ const authResponse = (u: UserRecord) => ({ ...publicUser(u), token: sessionFor(u
       const weak = validatePasswordStrength(String(password), birthDate);
       if (weak) return res.status(400).json({ error: weak });
 
-      const user = await db.signupUser(String(name).trim(), email, String(password), birthDate || "", parseInt(height) || 175);
+      const serverToday = saoPauloToday();
+      const start = typeof today === "string" && /^\d{4}-\d{2}-\d{2}$/.test(today) && Math.abs(daysBetween(serverToday, today)) <= 1 ? today : serverToday;
+      const user = await db.signupUser(String(name).trim(), email, String(password), birthDate || "", parseInt(height) || 175, {
+        checkin_start: start,
+        email_opt_in: Boolean(emailOptIn),
+        terms_version: TERMS_VERSION
+      });
+      await addNotification(user.email, "welcome", "Bem-vindo ao PULSO", "Todo dia, marque se treinou, se foi folga ou se faltou. Você monta o seu ritmo.", "dashboard");
       res.status(201).json(authResponse(user));
     } catch (err: any) {
       console.error(err);
@@ -94,6 +117,7 @@ const authResponse = (u: UserRecord) => ({ ...publicUser(u), token: sessionFor(u
 
   // Esqueci minha senha — passo 1: envia o código por e-mail
   const RESEND_COOLDOWN_MS = 60 * 1000;
+  const AWAY_DAYS = 7;
   const MAX_CODE_ATTEMPTS = 5;
   const GENERIC_SENT = "Se existir uma conta com esse e-mail, o código chega em instantes.";
 
@@ -189,6 +213,68 @@ const authResponse = (u: UserRecord) => ({ ...publicUser(u), token: sessionFor(u
     }
   });
 
+// ─────────────── CANCELAR E-MAILS (link do e-mail) ───────────────
+app.get("/api/email/unsubscribe", async (req, res) => {
+  const payload = readToken(String(req.query.t || ""), "unsub");
+  const page = (title: string, msg: string) =>
+    `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PULSO</title></head>
+    <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0A0A0A;color:#fff;font-family:Arial,sans-serif;padding:20px">
+    <div style="max-width:380px;text-align:center"><div style="display:inline-block;width:48px;height:48px;line-height:48px;background:#00FF41;color:#000;font-weight:800;font-style:italic;font-size:26px">p</div>
+    <h1 style="font-size:22px;margin:18px 0 8px">${title}</h1><p style="color:#cfcfcf;font-size:15px">${msg}</p>
+    <a href="${appUrl()}" style="display:inline-block;margin-top:14px;background:#00FF41;color:#000;font-weight:800;padding:12px 18px;text-decoration:none">ABRIR O PULSO</a></div></body></html>`;
+  try {
+    if (!payload) return res.status(400).send(page("Link inválido", "Esse link expirou. Você pode desligar os e-mails no seu perfil."));
+    await db.updateUserProfile(payload.e, { email_opt_in: false });
+    res.send(page("E-mails cancelados", "Você não vai mais receber lembretes por e-mail. Dá para ligar de novo no seu perfil quando quiser."));
+  } catch {
+    res.status(500).send(page("Algo deu errado", "Tente de novo ou desligue os e-mails no seu perfil."));
+  }
+});
+
+// ─────────────── ROTINA DIÁRIA (Vercel Cron, ~10h de Brasília) ───────────────
+// Só manda e-mail para quem autorizou. Horário fixo dentro da janela 9h–18h.
+app.get("/api/cron/daily", async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || req.headers.authorization !== `Bearer ${secret}`) return res.status(401).json({ error: "Não autorizado." });
+  const hourSP = Number(new Date().toLocaleString("en-US", { timeZone: "America/Sao_Paulo", hour: "2-digit", hour12: false }));
+  if ((hourSP < 9 || hourSP >= 18) && process.env.CRON_IGNORE_WINDOW !== "1") return res.json({ skipped: "fora da janela 9h–18h", hourSP });
+  const today = saoPauloToday();
+  const result = { away: 0, pending: 0, errors: 0 };
+  const users = await usersWithEmailOptIn();
+  for (const raw of users) {
+    try {
+      const u = await db.getUserByEmail(raw.email);
+      if (!u || !u.email_opt_in) continue;
+      const unsub = `${appUrl()}/api/email/unsubscribe?t=${encodeURIComponent(createToken({ e: u.email, v: 0, k: "unsub" }, 365 * 86400000))}`;
+      const lastSeen = u.last_seen_at ? new Date(u.last_seen_at).getTime() : 0;
+      const awayDays = lastSeen ? Math.floor((Date.now() - lastSeen) / 86400000) : 0;
+      const alreadyAway = u.away_email_for && new Date(u.away_email_for).getTime() >= lastSeen;
+      if (lastSeen && awayDays >= AWAY_DAYS && !alreadyAway) {
+        await sendAwayEmail(u.email, u.name, awayDays, unsub);
+        await db.updateUserProfile(u.email, { away_email_for: new Date(lastSeen).toISOString() });
+        result.away++;
+        continue;
+      }
+      if (u.pend_email_date === today) continue;
+      const marks = await getCheckins(u.email);
+      const start = u.checkin_start || null;
+      const d1 = shiftDay(today, -1), d2 = shiftDay(today, -2);
+      const bothPending = [d1, d2].every((k) => dayStatus(k, today, marks, start) === "pend");
+      if (!bothPending) continue;
+      const stats = computeStats(today, marks, start, 0);
+      if (stats.streak < 1) continue;
+      await sendPendingEmail(u.email, u.name, stats.streak, unsub);
+      await db.updateUserProfile(u.email, { pend_email_date: today });
+      result.pending++;
+    } catch (err) {
+      result.errors++;
+      console.error("[Pulso Cron] erro com", raw.email, err);
+    }
+  }
+  console.log("[Pulso Cron]", today, result);
+  res.json({ today, ...result });
+});
+
 // ─────────────── A PARTIR DAQUI, SÓ COM LOGIN ───────────────
 app.use("/api", async (req, res, next) => {
   if (req.path.startsWith("/auth/")) return next();
@@ -208,113 +294,221 @@ app.use("/api", async (req, res, next) => {
   }
 });
 
-  // Get Profile
+  // ─────────────── PERFIL ───────────────
+  const isDateStr = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+  // Get Profile — também registra a "visita" e cria avisos (sumiu 7 dias, dia sem marcar)
   app.get("/api/users/profile", async (req, res) => {
     try {
       const user = await db.getUserByEmail(req.userEmail);
       if (!user) return res.status(404).json({ error: "Usuário não encontrado." });
-      res.json(publicUser(user));
+      const now = Date.now();
+      const today = saoPauloToday();
+      const updates: any = { last_seen_at: new Date(now).toISOString() };
+
+      if (user.last_seen_at && now - new Date(user.last_seen_at).getTime() >= AWAY_DAYS * 86400000) {
+        const days = Math.floor((now - new Date(user.last_seen_at).getTime()) / 86400000);
+        const marks = await getCheckins(user.email);
+        const stats = computeStats(today, marks, user.checkin_start || null, user.streak_count || 0);
+        await addNotification(
+          user.email,
+          "away",
+          "Sentimos sua falta",
+          `Você ficou ${days} dias sem aparecer. Volte com um treino leve hoje — seu recorde de ${stats.best} ${stats.best === 1 ? "dia" : "dias"} continua salvo.`,
+          "dashboard"
+        );
+      }
+
+      const yesterday = shiftDay(today, -1);
+      if (user.pend_notif_date !== yesterday && (!user.checkin_start || user.checkin_start <= yesterday)) {
+        const marks = await getCheckins(user.email);
+        if (!marks[yesterday]) {
+          await addNotification(user.email, "pend", "Você não marcou ontem", "Treinou, foi folga ou faltou? Marque para não zerar sua sequência.", "calendar");
+          updates.pend_notif_date = yesterday;
+        }
+      }
+
+      const updated = await db.updateUserProfile(user.email, updates);
+      res.json(publicUser(updated));
     } catch (err: any) {
       console.error(err);
       res.status(500).json({ error: "Erro ao carregar perfil." });
     }
   });
 
-  // Update Profile / User state
+  // Update Profile (a senha agora muda só com código por e-mail)
   app.put("/api/users/profile", async (req, res) => {
     try {
-      const { name, birthDate, height, password, currentPassword, targetWeight, streakCount, checkedInToday, lastCheckinDate } = req.body || {};
-      const current = await db.getUserByEmail(req.userEmail);
-      if (!current) return res.status(404).json({ error: "Usuário não encontrado." });
-
-      let password_hash: string | undefined;
-      if (password) {
-        const check = await verifyPassword(String(currentPassword || ""), current.password_hash);
-        if (!check.ok) return res.status(400).json({ error: "Senha atual incorreta." });
-        const weak = validatePasswordStrength(String(password), birthDate ?? current.birth_date);
-        if (weak) return res.status(400).json({ error: weak });
-        password_hash = await hashPassword(String(password));
+      const { name, birthDate, height, targetWeight, emailOptIn, password } = req.body || {};
+      if (password) return res.status(400).json({ error: "Para trocar a senha, use a confirmação por e-mail." });
+      if (birthDate !== undefined && birthDate !== "" && (!isDateStr(birthDate) || birthDate > saoPauloToday())) {
+        return res.status(400).json({ error: "Data de nascimento inválida." });
       }
-
+      const h = height !== undefined ? parseInt(height) : undefined;
+      if (h !== undefined && (isNaN(h) || h < 50 || h > 250)) return res.status(400).json({ error: "Altura deve ficar entre 50 e 250 cm." });
       const updatedUser = await db.updateUserProfile(req.userEmail, {
-        name: name !== undefined ? String(name).trim() : undefined,
+        name: name !== undefined ? String(name).trim().slice(0, 120) : undefined,
         birth_date: birthDate,
-        height: height !== undefined ? parseInt(height) : undefined,
-        password_hash,
-        bump_session: Boolean(password_hash),
+        height: h,
         target_weight: targetWeight !== undefined ? parseFloat(targetWeight) : undefined,
-        streak_count: streakCount !== undefined ? parseInt(streakCount) : undefined,
-        checked_in_today: checkedInToday !== undefined ? Boolean(checkedInToday) : undefined,
-        last_checkin_date:
-          lastCheckinDate === null ? null : typeof lastCheckinDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(lastCheckinDate) ? lastCheckinDate : undefined
+        email_opt_in: emailOptIn !== undefined ? Boolean(emailOptIn) : undefined
       });
-      // Se a senha mudou, as outras sessões caem e este aparelho recebe um token novo
-      res.json(password_hash ? authResponse(updatedUser) : publicUser(updatedUser));
+      res.json(publicUser(updatedUser));
     } catch (err: any) {
       console.error(err);
       res.status(400).json({ error: err.message || "Erro ao atualizar perfil." });
     }
   });
 
-  // CHECK-IN DIÁRIO — um por dia; a sequência soma em dias seguidos
-  const isDateStr = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
-  const shiftDate = (d: string, days: number) => {
-    const [y, m, dd] = d.split("-").map(Number);
-    const dt = new Date(Date.UTC(y, m - 1, dd + days));
-    return dt.toISOString().slice(0, 10);
-  };
-  // A data vem do celular (fuso do usuário); aceita no máximo 1 dia de diferença do servidor
-  const plausibleToday = (d: string) => {
-    const serverToday = new Date().toISOString().slice(0, 10);
-    return d === serverToday || d === shiftDate(serverToday, -1) || d === shiftDate(serverToday, 1);
-  };
-
-  app.post("/api/users/checkin", async (req, res) => {
+  // Aceite dos termos (contas antigas ou quando a versão mudar)
+  app.post("/api/users/terms", async (req, res) => {
     try {
-      const { date } = req.body || {};
-      if (!isDateStr(date) || !plausibleToday(date)) {
-        return res.status(400).json({ error: "Data do check-in inválida." });
-      }
-      const u = await db.getUserByEmail(req.userEmail);
-      if (!u) return res.status(404).json({ error: "Usuário não encontrado." });
-      const last = u.last_checkin_date || null;
-      if (last === date) return res.json(publicUser(u)); // já fez hoje
-
-      let streak: number;
-      if (last === shiftDate(date, -1)) streak = (u.streak_count || 0) + 1;
-      else if (!last && (u.streak_count || 0) > 0) streak = (u.streak_count || 0) + 1; // contas antigas, sem data salva
-      else streak = 1;
-
-      const updated = await db.updateUserProfile(req.userEmail, {
-        streak_count: streak,
-        last_checkin_date: date,
-        checked_in_today: true
+      const { accept, emailOptIn } = req.body || {};
+      if (!accept) return res.status(400).json({ error: "Para continuar, aceite os termos." });
+      const u = await db.updateUserProfile(req.userEmail, {
+        terms_accepted_at: new Date().toISOString(),
+        terms_version: TERMS_VERSION,
+        email_opt_in: Boolean(emailOptIn)
       });
-      res.json(publicUser(updated));
+      res.json(publicUser(u));
     } catch (err: any) {
       console.error(err);
-      res.status(500).json({ error: "Erro ao registrar check-in." });
+      res.status(500).json({ error: "Erro ao registrar o aceite." });
     }
   });
 
-  // Desfazer o check-in de hoje
-  app.delete("/api/users/checkin", async (req, res) => {
+  // Troca de senha — passo 1: confere a senha atual e manda código por e-mail
+  app.post("/api/users/password/request", async (req, res) => {
     try {
-      const date = (req.query.date as string) || "";
-      if (!isDateStr(date)) return res.status(400).json({ error: "Data inválida." });
-      const u = await db.getUserByEmail(req.userEmail);
-      if (!u) return res.status(404).json({ error: "Usuário não encontrado." });
-      if (u.last_checkin_date !== date) return res.json(publicUser(u));
-      const streak = Math.max(0, (u.streak_count || 0) - 1);
-      const updated = await db.updateUserProfile(req.userEmail, {
-        streak_count: streak,
-        last_checkin_date: streak > 0 ? shiftDate(date, -1) : null,
-        checked_in_today: false
-      });
-      res.json(publicUser(updated));
+      const { currentPassword, newPassword } = req.body || {};
+      const user = await db.getUserByEmail(req.userEmail);
+      if (!user) return res.status(404).json({ error: "Usuário não encontrado." });
+      const check = await verifyPassword(String(currentPassword || ""), user.password_hash);
+      if (!check.ok) return res.status(400).json({ error: "Senha atual incorreta." });
+      const weak = validatePasswordStrength(String(newPassword || ""), user.birth_date);
+      if (weak) return res.status(400).json({ error: weak });
+      const last = await getPasswordChange(user.email);
+      if (last && Date.now() - last.created_at < RESEND_COOLDOWN_MS) {
+        const wait = Math.ceil((RESEND_COOLDOWN_MS - (Date.now() - last.created_at)) / 1000);
+        return res.status(429).json({ error: `Aguarde ${wait}s para pedir outro código.`, retryAfter: wait });
+      }
+      const code = generateResetCode();
+      await savePasswordChange(user.email, hashResetCode(user.email, code), await hashPassword(String(newPassword)), RESET_TTL_MS);
+      try {
+        await sendPasswordChangeCode(user.email, user.name, code);
+      } catch (mailErr) {
+        await deletePasswordChange(user.email);
+        throw mailErr;
+      }
+      res.json({ message: "Código enviado para o seu e-mail.", retryAfter: RESEND_COOLDOWN_MS / 1000 });
+    } catch (err: any) {
+      console.error("[Pulso] password/request:", err);
+      res.status(500).json({ error: "Não foi possível enviar o código agora." });
+    }
+  });
+
+  // Troca de senha — passo 2: confirma o código
+  app.post("/api/users/password/confirm", async (req, res) => {
+    try {
+      const { code } = req.body || {};
+      const pending = await getPasswordChange(req.userEmail);
+      if (!pending || pending.expires_at < Date.now()) return res.status(400).json({ error: "Código expirado. Comece de novo.", expired: true });
+      if (pending.attempts >= MAX_CODE_ATTEMPTS) return res.status(429).json({ error: "Muitas tentativas. Comece de novo.", expired: true });
+      if (!/^\d{6}$/.test(String(code || "")) || !resetCodeMatches(req.userEmail, String(code), pending.code_hash)) {
+        await bumpPasswordChangeAttempts(req.userEmail);
+        const left = MAX_CODE_ATTEMPTS - (pending.attempts + 1);
+        if (left <= 0) return res.status(429).json({ error: "Muitas tentativas. Comece de novo.", expired: true });
+        return res.status(400).json({ error: `Código incorreto. ${left} tentativa${left > 1 ? "s" : ""} restante${left > 1 ? "s" : ""}.` });
+      }
+      const u = await db.updateUserProfile(req.userEmail, { password_hash: pending.new_hash, bump_session: true });
+      await deletePasswordChange(req.userEmail);
+      await addNotification(u.email, "sec", "Senha alterada", "Sua senha foi trocada. Se não foi você, redefina pelo login em \"Esqueci minha senha\".");
+      res.json(authResponse(u));
+    } catch (err: any) {
+      console.error("[Pulso] password/confirm:", err);
+      res.status(500).json({ error: "Erro ao confirmar a troca de senha." });
+    }
+  });
+
+  // ─────────────── CHECK-INS (treino / folga / faltei) ───────────────
+  app.get("/api/checkins", async (req, res) => {
+    try {
+      res.json(await getCheckins(req.userEmail));
     } catch (err: any) {
       console.error(err);
-      res.status(500).json({ error: "Erro ao desfazer check-in." });
+      res.status(500).json({ error: "Erro ao carregar check-ins." });
+    }
+  });
+
+  // A data vem do celular (fuso do usuário): aceita até 2 dias para trás e no máximo 1 dia de diferença do servidor
+  app.put("/api/checkins", async (req, res) => {
+    try {
+      const { date, status, today } = req.body || {};
+      if (!isDateStr(date) || !isDateStr(today)) return res.status(400).json({ error: "Data inválida." });
+      if (status !== null && !["t", "f", "x"].includes(status)) return res.status(400).json({ error: "Marcação inválida." });
+      const serverToday = saoPauloToday();
+      if (Math.abs(daysBetween(serverToday, today)) > 1) return res.status(400).json({ error: "Confira a data do seu aparelho." });
+      const user = await db.getUserByEmail(req.userEmail);
+      if (!user) return res.status(404).json({ error: "Usuário não encontrado." });
+      if (!canMark(date, today, user.checkin_start || null)) {
+        return res.status(400).json({ error: "Só dá para marcar hoje e os 2 dias anteriores." });
+      }
+      await setCheckin(user.email, date, status);
+      const marks = await getCheckins(user.email);
+      const stats = computeStats(today, marks, user.checkin_start || null, user.streak_count || 0);
+
+      // Medalha nova → notificação (uma vez só)
+      const notified = new Set((user.medals_notified || "").split(",").filter(Boolean));
+      const fresh = stats.medals.filter((m) => m.unlocked && !notified.has(m.id));
+      for (const m of fresh) {
+        await addNotification(user.email, "medal", `Nova medalha: ${m.name}`, "Que constância! Veja suas conquistas no painel.", "dashboard");
+        notified.add(m.id);
+      }
+      if (fresh.length) await db.updateUserProfile(user.email, { medals_notified: [...notified].join(",") });
+
+      res.json({ marks, newMedals: fresh.map((m) => m.name) });
+    } catch (err: any) {
+      console.error(err);
+      res.status(500).json({ error: "Erro ao salvar o dia." });
+    }
+  });
+
+  // ─────────────── NOTIFICAÇÕES ───────────────
+  app.get("/api/notifications", async (req, res) => {
+    try {
+      res.json(await listNotifications(req.userEmail));
+    } catch (err: any) {
+      console.error(err);
+      res.status(500).json({ error: "Erro ao carregar notificações." });
+    }
+  });
+  app.post("/api/notifications/read", async (req, res) => {
+    try {
+      const id = req.body?.id ? parseInt(req.body.id) : undefined;
+      await markNotificationsRead(req.userEmail, id);
+      res.json({ ok: true });
+    } catch (err: any) {
+      console.error(err);
+      res.status(500).json({ error: "Erro ao marcar como lida." });
+    }
+  });
+  app.delete("/api/notifications", async (req, res) => {
+    try {
+      await clearNotifications(req.userEmail);
+      res.json({ ok: true });
+    } catch (err: any) {
+      console.error(err);
+      res.status(500).json({ error: "Erro ao apagar notificações." });
+    }
+  });
+
+  // ─────────────── BAIXAR MEUS DADOS ───────────────
+  app.get("/api/users/export", async (req, res) => {
+    try {
+      res.json(await exportUserData(req.userEmail));
+    } catch (err: any) {
+      console.error(err);
+      res.status(500).json({ error: "Erro ao exportar dados." });
     }
   });
 

@@ -63,6 +63,15 @@ export interface UserRecord {
   checked_in_today: boolean;
   last_checkin_date?: string | null; // YYYY-MM-DD (data local do usuário)
   session_version: number;
+  checkin_start?: string | null; // primeiro dia que conta no calendário de check-ins
+  terms_accepted_at?: string | null;
+  terms_version?: number;
+  email_opt_in?: boolean;
+  last_seen_at?: string | null;
+  away_email_for?: string | null;
+  pend_email_date?: string | null;
+  pend_notif_date?: string | null;
+  medals_notified?: string;
   created_at?: Date;
 }
 
@@ -234,7 +243,58 @@ if (databaseUrl) {
           created_at TIMESTAMPTZ DEFAULT NOW()
         );
         CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email);
+
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS checkin_start VARCHAR(10);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_version INTEGER DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS email_opt_in BOOLEAN DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS away_email_for TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS pend_email_date VARCHAR(10);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS pend_notif_date VARCHAR(10);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS medals_notified TEXT DEFAULT '';
+
+        CREATE TABLE IF NOT EXISTS checkins (
+          id SERIAL PRIMARY KEY,
+          user_email VARCHAR(255) NOT NULL,
+          date VARCHAR(10) NOT NULL,
+          status CHAR(1) NOT NULL,
+          created_at TIMESTAMPTZ DEFAULT NOW(),
+          UNIQUE(user_email, date)
+        );
+        CREATE TABLE IF NOT EXISTS notifications (
+          id SERIAL PRIMARY KEY,
+          user_email VARCHAR(255) NOT NULL,
+          type VARCHAR(20) NOT NULL,
+          title TEXT NOT NULL,
+          body TEXT NOT NULL,
+          go VARCHAR(20),
+          read BOOLEAN DEFAULT FALSE,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_email);
+        CREATE TABLE IF NOT EXISTS password_changes (
+          email VARCHAR(255) PRIMARY KEY,
+          code_hash VARCHAR(128) NOT NULL,
+          new_hash VARCHAR(255) NOT NULL,
+          attempts INTEGER DEFAULT 0,
+          expires_at TIMESTAMPTZ NOT NULL,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        );
       `);
+
+      // Contas antigas: o calendário de check-ins começa hoje (ou no último check-in)
+      const spToday = new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+      await client.query(
+        `INSERT INTO checkins (user_email, date, status)
+         SELECT email, last_checkin_date, 't' FROM users
+         WHERE last_checkin_date IS NOT NULL AND checkin_start IS NULL
+         ON CONFLICT (user_email, date) DO NOTHING`
+      );
+      await client.query(
+        `UPDATE users SET checkin_start = LEAST(COALESCE(last_checkin_date, $1), $1) WHERE checkin_start IS NULL`,
+        [spToday]
+      );
 
       // Migração: senhas antigas salvas em texto puro viram hash (scrypt)
       const plain = await client.query("SELECT id, password_hash FROM users WHERE password_hash NOT LIKE 'scrypt$%'");
@@ -798,7 +858,14 @@ export const db = {
 
 
   // USER MANAGEMENT
-  signupUser: async (name: string, email: string, password: string, birth_date: string, height: number): Promise<UserRecord> => {
+  signupUser: async (
+    name: string,
+    email: string,
+    password: string,
+    birth_date: string,
+    height: number,
+    extra: { checkin_start: string; email_opt_in: boolean; terms_version: number }
+  ): Promise<UserRecord> => {
     const cleanEmail = email.toLowerCase().trim();
     const password_hash = await hashPassword(password);
     if (pool) {
@@ -807,9 +874,10 @@ export const db = {
         throw new Error("E-mail já cadastrado no sistema.");
       }
       const res = await pool.query(
-        `INSERT INTO users (name, email, password_hash, birth_date, height, target_weight, streak_count, checked_in_today, session_version)
-         VALUES ($1, $2, $3, $4, $5, 75.0, 0, FALSE, 0) RETURNING *`,
-        [name, cleanEmail, password_hash, birth_date || null, height]
+        `INSERT INTO users (name, email, password_hash, birth_date, height, target_weight, streak_count, checked_in_today, session_version,
+                            checkin_start, email_opt_in, terms_version, terms_accepted_at, last_seen_at)
+         VALUES ($1, $2, $3, $4, $5, 75.0, 0, FALSE, 0, $6, $7, $8, NOW(), NOW()) RETURNING *`,
+        [name, cleanEmail, password_hash, birth_date || null, height, extra.checkin_start, extra.email_opt_in, extra.terms_version]
       );
       return mapUserRow(res.rows[0]);
     } else {
@@ -828,7 +896,13 @@ export const db = {
         target_weight: 75.0,
         streak_count: 0,
         checked_in_today: false,
-        session_version: 0
+        session_version: 0,
+        checkin_start: extra.checkin_start,
+        email_opt_in: extra.email_opt_in,
+        terms_version: extra.terms_version,
+        terms_accepted_at: new Date().toISOString(),
+        last_seen_at: new Date().toISOString(),
+        medals_notified: ""
       };
       data.users.push(newUser);
       saveJsonDb(data);
@@ -859,7 +933,7 @@ export const db = {
       const data = loadJsonDb();
       if (!data.users) data.users = [];
       const u = data.users.find((user: any) => user.email.toLowerCase() === cleanEmail);
-      return u ? { ...u, session_version: u.session_version || 0 } : null;
+      return u ? { ...u, session_version: u.session_version || 0, medals_notified: u.medals_notified || "" } : null;
     }
   },
 
@@ -874,6 +948,15 @@ export const db = {
       streak_count?: number;
       checked_in_today?: boolean;
       last_checkin_date?: string | null;
+      checkin_start?: string | null;
+      terms_accepted_at?: string | null;
+      terms_version?: number;
+      email_opt_in?: boolean;
+      last_seen_at?: string | null;
+      away_email_for?: string | null;
+      pend_email_date?: string | null;
+      pend_notif_date?: string | null;
+      medals_notified?: string;
       bump_session?: boolean; // derruba as outras sessões
     }
   ): Promise<UserRecord> => {
@@ -897,6 +980,12 @@ export const db = {
       for (const [key, col] of fields) {
         if (updates[key] !== undefined) {
           params.push(updates[key]);
+          setClauses.push(`${col} = $${params.length}`);
+        }
+      }
+      for (const col of EXTRA_USER_FIELDS) {
+        if ((updates as any)[col] !== undefined) {
+          params.push((updates as any)[col]);
           setClauses.push(`${col} = $${params.length}`);
         }
       }
@@ -931,6 +1020,9 @@ export const db = {
       if (updates.streak_count !== undefined) u.streak_count = updates.streak_count;
       if (updates.checked_in_today !== undefined) u.checked_in_today = updates.checked_in_today;
       if (updates.last_checkin_date !== undefined) u.last_checkin_date = updates.last_checkin_date;
+      for (const col of EXTRA_USER_FIELDS) {
+        if ((updates as any)[col] !== undefined) u[col] = (updates as any)[col];
+      }
       if (updates.bump_session) u.session_version = (u.session_version || 0) + 1;
       saveJsonDb(data);
       return { ...u, session_version: u.session_version || 0 };
@@ -946,6 +1038,9 @@ export const db = {
       await pool.query("DELETE FROM meals WHERE user_email = $1", [cleanEmail]);
       await pool.query("DELETE FROM reminders WHERE user_email = $1", [cleanEmail]);
       await pool.query("DELETE FROM password_resets WHERE email = $1", [cleanEmail]);
+      await pool.query("DELETE FROM password_changes WHERE email = $1", [cleanEmail]);
+      await pool.query("DELETE FROM checkins WHERE user_email = $1", [cleanEmail]);
+      await pool.query("DELETE FROM notifications WHERE user_email = $1", [cleanEmail]);
       const res = await pool.query("DELETE FROM users WHERE email = $1", [cleanEmail]);
       return (res.rowCount ?? 0) > 0;
     } else {
@@ -958,6 +1053,9 @@ export const db = {
       data.meals = (data.meals || []).filter((m: any) => m.user_email?.toLowerCase() !== cleanEmail);
       data.reminders = (data.reminders || []).filter((r: any) => r.user_email?.toLowerCase() !== cleanEmail);
       data.passwordResets = (data.passwordResets || []).filter((r: any) => r.email !== cleanEmail);
+      data.passwordChanges = (data.passwordChanges || []).filter((r: any) => r.email !== cleanEmail);
+      data.checkins = (data.checkins || []).filter((r: any) => r.user_email !== cleanEmail);
+      data.notifications = (data.notifications || []).filter((r: any) => r.user_email !== cleanEmail);
       saveJsonDb(data);
       return data.users.length < initialLen;
     }
@@ -1059,7 +1157,16 @@ function mapUserRow(u: any): UserRecord {
     streak_count: parseInt(u.streak_count) || 0,
     checked_in_today: u.checked_in_today || false,
     last_checkin_date: u.last_checkin_date || null,
-    session_version: parseInt(u.session_version) || 0
+    session_version: parseInt(u.session_version) || 0,
+    checkin_start: u.checkin_start || null,
+    terms_accepted_at: u.terms_accepted_at ? new Date(u.terms_accepted_at).toISOString() : null,
+    terms_version: parseInt(u.terms_version) || 0,
+    email_opt_in: Boolean(u.email_opt_in),
+    last_seen_at: u.last_seen_at ? new Date(u.last_seen_at).toISOString() : null,
+    away_email_for: u.away_email_for ? new Date(u.away_email_for).toISOString() : null,
+    pend_email_date: u.pend_email_date || null,
+    pend_notif_date: u.pend_notif_date || null,
+    medals_notified: u.medals_notified || ""
   };
 }
 
@@ -1074,6 +1181,33 @@ export function publicUser(u: UserRecord) {
     target_weight: u.target_weight,
     streak_count: u.streak_count,
     checked_in_today: u.checked_in_today,
-    last_checkin_date: u.last_checkin_date || null
+    last_checkin_date: u.last_checkin_date || null,
+    checkin_start: u.checkin_start || null,
+    terms_accepted_at: u.terms_accepted_at || null,
+    terms_ok: (u.terms_version || 0) >= TERMS_VERSION && Boolean(u.terms_accepted_at),
+    email_opt_in: Boolean(u.email_opt_in)
   };
 }
+
+export const TERMS_VERSION = 1;
+
+const EXTRA_USER_FIELDS = [
+  "checkin_start",
+  "terms_accepted_at",
+  "terms_version",
+  "email_opt_in",
+  "last_seen_at",
+  "away_email_for",
+  "pend_email_date",
+  "pend_notif_date",
+  "medals_notified"
+] as const;
+
+/** Acesso direto para os módulos novos (check-ins, notificações). */
+export const dbRaw = {
+  get pool() {
+    return pool;
+  },
+  load: () => loadJsonDb(),
+  save: (data: any) => saveJsonDb(data)
+};

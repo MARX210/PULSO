@@ -87,7 +87,7 @@ export function validatePasswordStrength(password: string, birthDateInput?: unkn
 }
 
 // ─────────────── TOKENS ASSINADOS (HMAC-SHA256) ───────────────
-type TokenKind = "session" | "reset";
+type TokenKind = "session" | "reset" | "unsub";
 interface TokenPayload {
   e: string; // e-mail
   v: number; // versão de sessão do usuário (muda quando a senha é trocada)
