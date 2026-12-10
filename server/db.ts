@@ -296,6 +296,24 @@ if (databaseUrl) {
         [spToday]
       );
 
+      // O sistema antigo só guardava "sequência de N dias" + data do último check-in.
+      // Recria esses N dias como treino no histórico (uma vez só), para nada começar do zero.
+      await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS legacy_backfilled BOOLEAN DEFAULT FALSE`);
+      await client.query(
+        `INSERT INTO checkins (user_email, date, status)
+         SELECT u.email, to_char(u.last_checkin_date::date - g, 'YYYY-MM-DD'), 't'
+         FROM users u, generate_series(0, LEAST(u.streak_count, 365) - 1) AS g
+         WHERE NOT COALESCE(u.legacy_backfilled, FALSE) AND u.streak_count > 0
+           AND u.last_checkin_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+         ON CONFLICT (user_email, date) DO NOTHING`
+      );
+      await client.query(
+        `UPDATE users SET checkin_start = LEAST(checkin_start, to_char(last_checkin_date::date - (LEAST(streak_count, 365) - 1), 'YYYY-MM-DD'))
+         WHERE NOT COALESCE(legacy_backfilled, FALSE) AND streak_count > 0
+           AND last_checkin_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`
+      );
+      await client.query(`UPDATE users SET legacy_backfilled = TRUE WHERE NOT COALESCE(legacy_backfilled, FALSE)`);
+
       // Migração: senhas antigas salvas em texto puro viram hash (scrypt)
       const plain = await client.query("SELECT id, password_hash FROM users WHERE password_hash NOT LIKE 'scrypt$%'");
       for (const row of plain.rows) {

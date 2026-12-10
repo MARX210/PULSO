@@ -315,7 +315,7 @@ export default function DashboardView({
           </div>
           <div className="mt-3 p-3 border border-[#00FF41]/30 bg-gradient-to-r from-[#00FF41]/10 to-transparent">
             <b className="text-white text-sm italic uppercase block">
-              {stats.weeksRow ? `${stats.weeksRow} ${stats.weeksRow === 1 ? "semana ativa" : "semanas ativas"} seguidas 🔥` : "Treine esta semana para acender"}
+              {stats.weeksRow ? stats.weeksRow === 1 ? "1 semana ativa 🔥" : `${stats.weeksRow} semanas ativas seguidas 🔥` : "Treine esta semana para acender"}
             </b>
             <div className="flex flex-wrap gap-1 mt-2">
               {Array.from({ length: Math.min(stats.weeksRow, 10) }).map((_, i) => (
