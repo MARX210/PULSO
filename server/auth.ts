@@ -52,7 +52,13 @@ export function verifyPassword(password: string, stored: string): Promise<{ ok: 
 }
 
 // ─────────────── REGRAS DE SENHA (iguais às do app) ───────────────
-export function validatePasswordStrength(password: string, birthDate?: string): string | null {
+export function validatePasswordStrength(password: string, birthDateInput?: unknown): string | null {
+  const birthDate =
+    birthDateInput instanceof Date
+      ? birthDateInput.toISOString().slice(0, 10)
+      : typeof birthDateInput === "string"
+        ? birthDateInput
+        : "";
   if (!password || password.length < 6) return "A senha deve ter pelo menos 6 caracteres.";
   if (password.length > 128) return "A senha é longa demais.";
   if ((password.match(/\d/g) || []).length < 2) return "A senha deve conter pelo menos 2 números.";

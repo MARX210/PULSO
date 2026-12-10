@@ -1030,13 +1030,25 @@ export const db = {
   }
 };
 
+// A coluna birth_date pode ser DATE (o pg devolve um objeto Date) ou texto.
+function toDateString(v: any): string {
+  if (!v) return "";
+  if (v instanceof Date) {
+    if (isNaN(v.getTime())) return "";
+    const m = String(v.getMonth() + 1).padStart(2, "0");
+    const d = String(v.getDate()).padStart(2, "0");
+    return `${v.getFullYear()}-${m}-${d}`;
+  }
+  return String(v).slice(0, 10);
+}
+
 function mapUserRow(u: any): UserRecord {
   return {
     id: u.id,
     name: u.name,
     email: u.email,
     password_hash: u.password_hash,
-    birth_date: u.birth_date || "",
+    birth_date: toDateString(u.birth_date),
     height: parseInt(u.height) || 175,
     target_weight: parseFloat(u.target_weight) || 75.0,
     streak_count: parseInt(u.streak_count) || 0,
