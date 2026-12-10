@@ -61,6 +61,7 @@ export interface UserRecord {
   target_weight: number;
   streak_count: number;
   checked_in_today: boolean;
+  last_checkin_date?: string | null; // YYYY-MM-DD (data local do usuário)
   session_version: number;
   created_at?: Date;
 }
@@ -222,6 +223,7 @@ if (databaseUrl) {
         ALTER TABLE weight_logs ADD COLUMN IF NOT EXISTS user_email VARCHAR(255);
 
         ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER DEFAULT 0;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS last_checkin_date VARCHAR(10);
 
         CREATE TABLE IF NOT EXISTS password_resets (
           id SERIAL PRIMARY KEY,
@@ -871,6 +873,7 @@ export const db = {
       target_weight?: number;
       streak_count?: number;
       checked_in_today?: boolean;
+      last_checkin_date?: string | null;
       bump_session?: boolean; // derruba as outras sessões
     }
   ): Promise<UserRecord> => {
@@ -888,7 +891,8 @@ export const db = {
         ["password_hash", "password_hash"],
         ["target_weight", "target_weight"],
         ["streak_count", "streak_count"],
-        ["checked_in_today", "checked_in_today"]
+        ["checked_in_today", "checked_in_today"],
+        ["last_checkin_date", "last_checkin_date"]
       ];
       for (const [key, col] of fields) {
         if (updates[key] !== undefined) {
@@ -926,6 +930,7 @@ export const db = {
       if (updates.target_weight !== undefined) u.target_weight = updates.target_weight;
       if (updates.streak_count !== undefined) u.streak_count = updates.streak_count;
       if (updates.checked_in_today !== undefined) u.checked_in_today = updates.checked_in_today;
+      if (updates.last_checkin_date !== undefined) u.last_checkin_date = updates.last_checkin_date;
       if (updates.bump_session) u.session_version = (u.session_version || 0) + 1;
       saveJsonDb(data);
       return { ...u, session_version: u.session_version || 0 };
@@ -1053,6 +1058,7 @@ function mapUserRow(u: any): UserRecord {
     target_weight: parseFloat(u.target_weight) || 75.0,
     streak_count: parseInt(u.streak_count) || 0,
     checked_in_today: u.checked_in_today || false,
+    last_checkin_date: u.last_checkin_date || null,
     session_version: parseInt(u.session_version) || 0
   };
 }
@@ -1067,6 +1073,7 @@ export function publicUser(u: UserRecord) {
     height: u.height,
     target_weight: u.target_weight,
     streak_count: u.streak_count,
-    checked_in_today: u.checked_in_today
+    checked_in_today: u.checked_in_today,
+    last_checkin_date: u.last_checkin_date || null
   };
 }

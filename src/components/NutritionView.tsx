@@ -137,10 +137,13 @@ export default function NutritionView({
   };
 
   const formatDateDisplay = (dateStr: string) => {
-    if (dateStr === "2026-07-14") return "Hoje, 14 de Julho";
-    if (dateStr === "2026-07-15") return "Amanhã, 15 de Julho";
     const [y, m, d] = dateStr.split("-");
     const date = new Date(parseInt(y), parseInt(m) - 1, parseInt(d));
+    const now = new Date();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const dayMonth = date.toLocaleDateString("pt-BR", { day: "numeric", month: "long" });
+    if (date.toDateString() === now.toDateString()) return `Hoje, ${dayMonth}`;
+    if (date.toDateString() === tomorrow.toDateString()) return `Amanhã, ${dayMonth}`;
     return date.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
   };
 

@@ -213,7 +213,7 @@ export default function DashboardView({
                       {finalSessionsCount} de 5 sessões concluídas
                     </p>
                   </div>
-                  <span className="font-mono text-[9px] uppercase tracking-widest text-[#00FF41] font-bold">JUL 2026</span>
+                  <span className="font-mono text-[9px] uppercase tracking-widest text-[#00FF41] font-bold">{new Date().toLocaleDateString("pt-BR", { month: "short", year: "numeric" }).replace(".", "").replace(" de ", " ").toUpperCase()}</span>
                 </div>
 
                 <div className="flex items-center gap-4 relative z-10">

@@ -345,7 +345,7 @@ export default function CalendarSection({
                 return <div key={cell.key} className="bg-black/5 rounded-none border border-transparent" />;
               }
 
-              const isToday = cell.dateStr === "2026-07-14";
+              const isToday = cell.dateStr === todayDateStr;
               const isSelected = cell.dateStr === selectedDateStr;
 
               return (

@@ -223,7 +223,7 @@ app.use("/api", async (req, res, next) => {
   // Update Profile / User state
   app.put("/api/users/profile", async (req, res) => {
     try {
-      const { name, birthDate, height, password, currentPassword, targetWeight, streakCount, checkedInToday } = req.body || {};
+      const { name, birthDate, height, password, currentPassword, targetWeight, streakCount, checkedInToday, lastCheckinDate } = req.body || {};
       const current = await db.getUserByEmail(req.userEmail);
       if (!current) return res.status(404).json({ error: "Usuário não encontrado." });
 
@@ -244,13 +244,77 @@ app.use("/api", async (req, res, next) => {
         bump_session: Boolean(password_hash),
         target_weight: targetWeight !== undefined ? parseFloat(targetWeight) : undefined,
         streak_count: streakCount !== undefined ? parseInt(streakCount) : undefined,
-        checked_in_today: checkedInToday !== undefined ? Boolean(checkedInToday) : undefined
+        checked_in_today: checkedInToday !== undefined ? Boolean(checkedInToday) : undefined,
+        last_checkin_date:
+          lastCheckinDate === null ? null : typeof lastCheckinDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(lastCheckinDate) ? lastCheckinDate : undefined
       });
       // Se a senha mudou, as outras sessões caem e este aparelho recebe um token novo
       res.json(password_hash ? authResponse(updatedUser) : publicUser(updatedUser));
     } catch (err: any) {
       console.error(err);
       res.status(400).json({ error: err.message || "Erro ao atualizar perfil." });
+    }
+  });
+
+  // CHECK-IN DIÁRIO — um por dia; a sequência soma em dias seguidos
+  const isDateStr = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const shiftDate = (d: string, days: number) => {
+    const [y, m, dd] = d.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, dd + days));
+    return dt.toISOString().slice(0, 10);
+  };
+  // A data vem do celular (fuso do usuário); aceita no máximo 1 dia de diferença do servidor
+  const plausibleToday = (d: string) => {
+    const serverToday = new Date().toISOString().slice(0, 10);
+    return d === serverToday || d === shiftDate(serverToday, -1) || d === shiftDate(serverToday, 1);
+  };
+
+  app.post("/api/users/checkin", async (req, res) => {
+    try {
+      const { date } = req.body || {};
+      if (!isDateStr(date) || !plausibleToday(date)) {
+        return res.status(400).json({ error: "Data do check-in inválida." });
+      }
+      const u = await db.getUserByEmail(req.userEmail);
+      if (!u) return res.status(404).json({ error: "Usuário não encontrado." });
+      const last = u.last_checkin_date || null;
+      if (last === date) return res.json(publicUser(u)); // já fez hoje
+
+      let streak: number;
+      if (last === shiftDate(date, -1)) streak = (u.streak_count || 0) + 1;
+      else if (!last && (u.streak_count || 0) > 0) streak = (u.streak_count || 0) + 1; // contas antigas, sem data salva
+      else streak = 1;
+
+      const updated = await db.updateUserProfile(req.userEmail, {
+        streak_count: streak,
+        last_checkin_date: date,
+        checked_in_today: true
+      });
+      res.json(publicUser(updated));
+    } catch (err: any) {
+      console.error(err);
+      res.status(500).json({ error: "Erro ao registrar check-in." });
+    }
+  });
+
+  // Desfazer o check-in de hoje
+  app.delete("/api/users/checkin", async (req, res) => {
+    try {
+      const date = (req.query.date as string) || "";
+      if (!isDateStr(date)) return res.status(400).json({ error: "Data inválida." });
+      const u = await db.getUserByEmail(req.userEmail);
+      if (!u) return res.status(404).json({ error: "Usuário não encontrado." });
+      if (u.last_checkin_date !== date) return res.json(publicUser(u));
+      const streak = Math.max(0, (u.streak_count || 0) - 1);
+      const updated = await db.updateUserProfile(req.userEmail, {
+        streak_count: streak,
+        last_checkin_date: streak > 0 ? shiftDate(date, -1) : null,
+        checked_in_today: false
+      });
+      res.json(publicUser(updated));
+    } catch (err: any) {
+      console.error(err);
+      res.status(500).json({ error: "Erro ao desfazer check-in." });
     }
   });
 

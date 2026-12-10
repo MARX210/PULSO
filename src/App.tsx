@@ -27,6 +27,7 @@ import PasswordStrengthIndicator from "./components/PasswordStrengthIndicator";
 import { checkPasswordStrength } from "./lib/passwordUtils";
 import ForgotPassword from "./components/ForgotPassword";
 import { getToken, setToken, UNAUTHORIZED_EVENT } from "./lib/session";
+import { localDateStr, addDays } from "./lib/dates";
 
 export default function App() {
   const [activeView, setActiveView] = useState<string>("dashboard");
@@ -49,14 +50,41 @@ export default function App() {
   });
 
   // State elements
-  const [checkedInToday, setCheckedInToday] = useState<boolean>(() => {
-    const saved = localStorage.getItem("pulso_checked_in_today");
-    return saved === "true";
-  });
-  const [streakCount, setStreakCount] = useState<number>(() => {
-    const saved = localStorage.getItem("pulso_streak_count");
-    return saved ? parseInt(saved) : 0;
-  });
+  // Check-in diário: o servidor guarda a data do último check-in
+  const [lastCheckinDate, setLastCheckinDate] = useState<string | null>(() => localStorage.getItem("pulso_last_checkin") || null);
+  const [rawStreak, setRawStreak] = useState<number>(() => parseInt(localStorage.getItem("pulso_streak_count") || "0") || 0);
+  const [todayStr, setTodayStr] = useState<string>(() => localDateStr());
+
+  // Vira o dia sozinho (meia-noite, ou quando o app volta a ficar aberto)
+  useEffect(() => {
+    const tick = () => setTodayStr(localDateStr());
+    const id = setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    window.addEventListener("focus", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("focus", tick);
+    };
+  }, []);
+
+  const checkedInToday = lastCheckinDate === todayStr;
+  // A sequência só vale se o último check-in foi hoje ou ontem
+  const streakAlive =
+    lastCheckinDate === todayStr ||
+    lastCheckinDate === addDays(todayStr, -1) ||
+    (!lastCheckinDate && rawStreak > 0); // contas antigas, ainda sem data salva
+  const streakCount = streakAlive ? rawStreak : 0;
+
+  const applyCheckinState = (u: any) => {
+    const streak = parseInt(u?.streak_count) || 0;
+    const last = u?.last_checkin_date || null;
+    setRawStreak(streak);
+    setLastCheckinDate(last);
+    localStorage.setItem("pulso_streak_count", String(streak));
+    if (last) localStorage.setItem("pulso_last_checkin", last);
+    else localStorage.removeItem("pulso_last_checkin");
+  };
   const [isEditingStreak, setIsEditingStreak] = useState(false);
   const [streakInput, setStreakInput] = useState("");
   const [profileName, setProfileName] = useState(() => {
@@ -118,8 +146,7 @@ export default function App() {
           setProfileBirthDate(u.birth_date || "");
           setProfileHeight(u.height || 175);
           setTargetWeight(u.target_weight || 75.0);
-          setStreakCount(u.streak_count || 0);
-          setCheckedInToday(u.checked_in_today || false);
+          applyCheckinState(u);
         }
       }
 
@@ -338,32 +365,45 @@ export default function App() {
   };
 
   const handleCheckinToday = async () => {
-    const userEmail = getActiveUserEmail();
-    if (!checkedInToday) {
-      const nextStreak = streakCount + 1;
-      setCheckedInToday(true);
-      setStreakCount(nextStreak);
-      localStorage.setItem("pulso_checked_in_today", "true");
-      localStorage.setItem("pulso_streak_count", nextStreak.toString());
-
-      if (userEmail) {
-        try {
-          await fetch("/api/users/profile", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              email: userEmail,
-              checkedInToday: true,
-              streakCount: nextStreak
-            })
-          });
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      showToastNotification("Check-in confirmado. +1 dia na sua sequência de treinos!");
-    } else {
+    const today = localDateStr();
+    setTodayStr(today);
+    if (lastCheckinDate === today) {
       showToastNotification("Seu check-in de hoje já foi garantido.");
+      return;
+    }
+    // Atualiza na hora; o servidor confirma a sequência
+    const prev = { streak: rawStreak, last: lastCheckinDate };
+    const optimistic = lastCheckinDate === addDays(today, -1) || (!lastCheckinDate && rawStreak > 0) ? rawStreak + 1 : 1;
+    applyCheckinState({ streak_count: optimistic, last_checkin_date: today });
+    try {
+      const res = await fetch("/api/users/checkin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ date: today })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Erro ao registrar check-in.");
+      applyCheckinState(data);
+      showToastNotification(`Check-in confirmado! ${data.streak_count} dia${data.streak_count === 1 ? "" : "s"} seguido${data.streak_count === 1 ? "" : "s"}.`);
+    } catch (e: any) {
+      console.error(e);
+      applyCheckinState({ streak_count: prev.streak, last_checkin_date: prev.last });
+      showToastNotification(e?.message || "Erro ao registrar check-in.");
+    }
+  };
+
+  const handleUndoCheckin = async () => {
+    const today = localDateStr();
+    if (lastCheckinDate !== today) return;
+    try {
+      const res = await fetch(`/api/users/checkin?date=${today}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Erro ao desfazer check-in.");
+      applyCheckinState(data);
+      showToastNotification("Check-in desfeito.");
+    } catch (e: any) {
+      console.error(e);
+      showToastNotification(e?.message || "Erro ao desfazer check-in.");
     }
   };
 
@@ -447,14 +487,15 @@ export default function App() {
     localStorage.removeItem("pulso_profile_height");
     localStorage.removeItem("pulso_checked_in_today");
     localStorage.removeItem("pulso_streak_count");
+    localStorage.removeItem("pulso_last_checkin");
 
     // Reset local states to default empty values
     setProfileName("");
     setProfileEmail("");
     setProfileBirthDate("");
     setProfileHeight(175);
-    setCheckedInToday(false);
-    setStreakCount(0);
+    setRawStreak(0);
+    setLastCheckinDate(null);
     setIsLoggedIn(false);
 
     // Reset data states so no data bleeds into next session
@@ -507,8 +548,8 @@ export default function App() {
     setProfileBirthDate("");
     setProfileHeight(175);
     setTargetWeight(75.0);
-    setStreakCount(0);
-    setCheckedInToday(false);
+    setRawStreak(0);
+    setLastCheckinDate(null);
     setIsLoggedIn(false);
 
     // Reset data states
@@ -584,8 +625,7 @@ export default function App() {
           setProfileBirthDate(data.birth_date || authBirthDateInput);
           setProfileHeight(data.height || parseInt(authHeightInput));
           setTargetWeight(data.target_weight || 75.0);
-          setStreakCount(data.streak_count || 0);
-          setCheckedInToday(data.checked_in_today || false);
+          applyCheckinState(data);
 
           localStorage.setItem("pulso_profile_name", data.name);
           localStorage.setItem("pulso_profile_email", data.email);
@@ -645,8 +685,7 @@ export default function App() {
           setProfileBirthDate(data.birth_date || "");
           setProfileHeight(data.height || 175);
           setTargetWeight(data.target_weight || 75.0);
-          setStreakCount(data.streak_count || 0);
-          setCheckedInToday(data.checked_in_today || false);
+          applyCheckinState(data);
 
           localStorage.setItem("pulso_profile_name", data.name);
           localStorage.setItem("pulso_profile_email", data.email);
@@ -957,8 +996,15 @@ export default function App() {
                     e.preventDefault();
                     const val = parseInt(streakInput);
                     if (!isNaN(val) && val >= 0) {
-                      setStreakCount(val);
-                      localStorage.setItem("pulso_streak_count", val.toString());
+                      const today = localDateStr();
+                      // Mantém a sequência viva: hoje se já fez, senão ontem
+                      const last = val === 0 ? null : checkedInToday ? today : addDays(today, -1);
+                      applyCheckinState({ streak_count: val, last_checkin_date: last });
+                      fetch("/api/users/profile", {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ streakCount: val, lastCheckinDate: last })
+                      }).catch((err) => console.error(err));
                       setIsEditingStreak(false);
                       showToastNotification("Sequência de check-in atualizada!");
                     } else {
@@ -988,22 +1034,6 @@ export default function App() {
                       className="bg-black border border-line text-white px-2 py-1 w-full outline-none focus:border-lime text-xs font-mono"
                       required
                     />
-                  </div>
-
-                  <div className="space-y-1 pt-1">
-                    <label className="text-[10px] text-muted uppercase block flex items-center gap-2 cursor-pointer select-none">
-                      <input 
-                        type="checkbox"
-                        checked={checkedInToday}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setCheckedInToday(checked);
-                          localStorage.setItem("pulso_checked_in_today", checked ? "true" : "false");
-                        }}
-                        className="rounded bg-black border-line text-lime focus:ring-lime"
-                      />
-                      <span>Treino feito hoje</span>
-                    </label>
                   </div>
 
                   <button 
@@ -1037,22 +1067,7 @@ export default function App() {
                     <span className="text-[9px] font-mono text-muted uppercase">Hoje:</span>
                     <button
                       type="button"
-                      onClick={() => {
-                        const newChecked = !checkedInToday;
-                        setCheckedInToday(newChecked);
-                        localStorage.setItem("pulso_checked_in_today", newChecked ? "true" : "false");
-                        if (newChecked) {
-                          const nextStreak = streakCount + 1;
-                          setStreakCount(nextStreak);
-                          localStorage.setItem("pulso_streak_count", nextStreak.toString());
-                          showToastNotification("Check-in confirmado!");
-                        } else {
-                          const nextStreak = Math.max(0, streakCount - 1);
-                          setStreakCount(nextStreak);
-                          localStorage.setItem("pulso_streak_count", nextStreak.toString());
-                          showToastNotification("Check-in desfeito.");
-                        }
-                      }}
+                      onClick={() => (checkedInToday ? handleUndoCheckin() : handleCheckinToday())}
                       className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded transition ${
                         checkedInToday 
                           ? "bg-[#00FF41]/20 text-[#00FF41] border border-[#00FF41]/30 hover:bg-[#00FF41]/30" 

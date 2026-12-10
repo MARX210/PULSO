@@ -42,11 +42,12 @@ export default function ProfileView({
   // Delete account confirmation modal state
   const [showDeleteModal, setShowDeleteModal] = useState(false);
 
-  // Calculate age based on birth date (relative to 2026-07-14 system date)
+  // Calculate age based on birth date (relative to today)
   const calculateAge = (birthDateStr: string): number => {
     if (!birthDateStr) return 30;
-    const birthDate = new Date(birthDateStr);
-    const today = new Date("2026-07-14"); // System reference date
+    const [by, bm, bd] = birthDateStr.slice(0, 10).split("-").map(Number);
+    const birthDate = new Date(by, (bm || 1) - 1, bd || 1);
+    const today = new Date();
     let age = today.getFullYear() - birthDate.getFullYear();
     const m = today.getMonth() - birthDate.getMonth();
     if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
