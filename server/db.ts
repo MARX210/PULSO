@@ -153,11 +153,23 @@ if (databaseUrl) {
   const rawQuery = pool.query.bind(pool) as any;
 
   // Initialize tables in PostgreSQL automatically
+  // Aumente este número sempre que mudar as tabelas/migrações abaixo.
+  // Com a versão já gravada no banco, o servidor pula as migrações (inicia bem mais rápido).
+  const SCHEMA_VERSION = "2026-12-21";
+
   const initDb = async () => {
     let client: any;
     try {
-      console.log("Initializing PostgreSQL database tables if they do not exist...");
       client = await rawConnect();
+      const hasMeta = await client.query(`SELECT to_regclass('public.app_meta') AS t`);
+      if (hasMeta.rows[0]?.t) {
+        const v = await client.query(`SELECT value FROM app_meta WHERE key = 'schema'`);
+        if (v.rows[0]?.value === SCHEMA_VERSION) {
+          initDone = true;
+          return;
+        }
+      }
+      console.log("Initializing PostgreSQL database tables if they do not exist...");
       await client.query(`
         CREATE TABLE IF NOT EXISTS users (
           id SERIAL PRIMARY KEY,
@@ -334,6 +346,21 @@ if (databaseUrl) {
       if (plain.rows.length > 0) {
         console.log(`[Pulso DB] ${plain.rows.length} senha(s) antiga(s) convertida(s) para hash.`);
       }
+      // Limite de tentativas de login
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS login_attempts (
+          email VARCHAR(255) PRIMARY KEY,
+          fails INTEGER NOT NULL DEFAULT 0,
+          first_fail TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          locked_until TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_checkins_user ON checkins(user_email);
+        CREATE TABLE IF NOT EXISTS app_meta (key VARCHAR(50) PRIMARY KEY, value TEXT NOT NULL);
+      `);
+      await client.query(
+        `INSERT INTO app_meta (key, value) VALUES ('schema', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+        [SCHEMA_VERSION]
+      );
       console.log("PostgreSQL database tables initialized successfully.");
 
       // Check if weight logs are empty
@@ -1070,6 +1097,7 @@ export const db = {
       await pool.query("DELETE FROM password_changes WHERE email = $1", [cleanEmail]);
       await pool.query("DELETE FROM checkins WHERE user_email = $1", [cleanEmail]);
       await pool.query("DELETE FROM notifications WHERE user_email = $1", [cleanEmail]);
+      await pool.query("DELETE FROM login_attempts WHERE email = $1", [cleanEmail]);
       const res = await pool.query("DELETE FROM users WHERE email = $1", [cleanEmail]);
       return (res.rowCount ?? 0) > 0;
     } else {

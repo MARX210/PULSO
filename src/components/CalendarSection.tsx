@@ -47,6 +47,8 @@ interface CalendarSectionProps {
   checkinStart: string | null;
   today: string;
   onSetDay: (date: string, status: DayMark | null) => void;
+  /** true enquanto os dados do servidor ainda não chegaram */
+  loading?: boolean;
 }
 
 export default function CalendarSection({
@@ -64,7 +66,8 @@ export default function CalendarSection({
   marks,
   checkinStart,
   today,
-  onSetDay
+  onSetDay,
+  loading = false
 }: CalendarSectionProps) {
   const now = new Date();
   const currYear = now.getFullYear();
@@ -356,7 +359,7 @@ export default function CalendarSection({
 
               const isToday = cell.dateStr === todayDateStr;
               const isSelected = cell.dateStr === selectedDateStr;
-              const st = dayStatus(cell.dateStr, today, marks, checkinStart);
+              const st = loading ? "loading" : dayStatus(cell.dateStr, today, marks, checkinStart);
               const stCls: Record<string, string> = {
                 done: "bg-[#00FF41]/12 border-[#00FF41]/50",
                 rest: "bg-[#5AB0FF]/10 border-[#5AB0FF]/50",
@@ -440,10 +443,11 @@ export default function CalendarSection({
                   const editable = canMark(selectedDateStr, today, checkinStart);
                   return (
                     <div>
-                      {label[st] && (
+                      {loading && <span className="font-mono text-[10px] font-bold uppercase text-muted">Carregando…</span>}
+                      {!loading && label[st] && (
                         <span className="font-mono text-[10px] font-bold uppercase" style={{ color: label[st][1] }}>{label[st][0]}</span>
                       )}
-                      {editable && (
+                      {editable && !loading && (
                         <div className="grid grid-cols-3 gap-1.5 mt-2">
                           {([
                             ["t", "Treinei", "border-[#00FF41] text-[#00FF41] bg-[#00FF41]/10"],

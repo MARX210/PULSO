@@ -231,3 +231,105 @@ export async function exportUserData(email: string) {
     notificacoes: mine(data.notifications)
   };
 }
+
+// ─────────────── AVISOS SEM DUPLICAR ───────────────
+// Duas requisições ao mesmo tempo (ex.: app abrindo) não podem criar o mesmo aviso duas vezes.
+// Só quem "ganha" a atualização no banco cria a notificação.
+
+/** Registra a visita. Se a pessoa estava sumida há `awayDays`+ dias, devolve quantos dias (só para UMA requisição). */
+export async function claimVisit(email: string, awayDays: number): Promise<number | null> {
+  const pool = dbRaw.pool;
+  if (pool) {
+    const res = await pool.query(
+      `WITH old AS (SELECT id, last_seen_at FROM users WHERE email = $1 FOR UPDATE)
+       UPDATE users u SET last_seen_at = NOW() FROM old WHERE u.id = old.id
+       RETURNING old.last_seen_at AS prev`,
+      [clean(email)]
+    );
+    const prev = res.rows[0]?.prev ? new Date(res.rows[0].prev).getTime() : 0;
+    if (!prev) return null;
+    const days = Math.floor((Date.now() - prev) / 86400000);
+    return days >= awayDays ? days : null;
+  }
+  const data = dbRaw.load();
+  const u = (data.users || []).find((x: any) => clean(x.email) === clean(email));
+  if (!u) return null;
+  const prev = u.last_seen_at ? new Date(u.last_seen_at).getTime() : 0;
+  u.last_seen_at = new Date().toISOString();
+  dbRaw.save(data);
+  if (!prev) return null;
+  const days = Math.floor((Date.now() - prev) / 86400000);
+  return days >= awayDays ? days : null;
+}
+
+/** Marca que o aviso "não marcou ontem" do dia `day` já foi criado. true = esta requisição é a primeira. */
+export async function claimPendNotif(email: string, day: string): Promise<boolean> {
+  const pool = dbRaw.pool;
+  if (pool) {
+    const res = await pool.query(
+      `UPDATE users SET pend_notif_date = $1 WHERE email = $2 AND pend_notif_date IS DISTINCT FROM $1 RETURNING id`,
+      [day, clean(email)]
+    );
+    return res.rows.length > 0;
+  }
+  const data = dbRaw.load();
+  const u = (data.users || []).find((x: any) => clean(x.email) === clean(email));
+  if (!u || u.pend_notif_date === day) return false;
+  u.pend_notif_date = day;
+  dbRaw.save(data);
+  return true;
+}
+
+// ─────────────── LIMITE DE TENTATIVAS DE LOGIN ───────────────
+export const LOGIN_MAX_FAILS = 5;
+const LOGIN_WINDOW_MIN = 15;
+const memFails = new Map<string, { fails: number; first: number; lockedUntil: number }>();
+
+/** Segundos que faltam para liberar o login (0 = liberado) */
+export async function loginLockSeconds(email: string): Promise<number> {
+  const pool = dbRaw.pool;
+  if (pool) {
+    const res = await pool.query(
+      `SELECT CEIL(EXTRACT(EPOCH FROM (locked_until - NOW()))) AS s FROM login_attempts WHERE email = $1 AND locked_until > NOW()`,
+      [clean(email)]
+    );
+    return res.rows[0] ? Math.max(0, Number(res.rows[0].s)) : 0;
+  }
+  const m = memFails.get(clean(email));
+  return m && m.lockedUntil > Date.now() ? Math.ceil((m.lockedUntil - Date.now()) / 1000) : 0;
+}
+
+/** Conta uma senha errada. Na 5ª dentro de 15 min, bloqueia por 15 min. */
+export async function registerLoginFail(email: string): Promise<void> {
+  const pool = dbRaw.pool;
+  if (pool) {
+    await pool.query(
+      `INSERT INTO login_attempts (email, fails, first_fail) VALUES ($1, 1, NOW())
+       ON CONFLICT (email) DO UPDATE SET
+         fails = CASE WHEN login_attempts.first_fail < NOW() - make_interval(mins => $2) THEN 1 ELSE login_attempts.fails + 1 END,
+         first_fail = CASE WHEN login_attempts.first_fail < NOW() - make_interval(mins => $2) THEN NOW() ELSE login_attempts.first_fail END,
+         locked_until = CASE
+           WHEN login_attempts.first_fail >= NOW() - make_interval(mins => $2) AND login_attempts.fails + 1 >= $3
+           THEN NOW() + make_interval(mins => $2) ELSE login_attempts.locked_until END`,
+      [clean(email), LOGIN_WINDOW_MIN, LOGIN_MAX_FAILS]
+    );
+    return;
+  }
+  const k = clean(email);
+  const now = Date.now();
+  const m = memFails.get(k);
+  if (!m || now - m.first > LOGIN_WINDOW_MIN * 60000) memFails.set(k, { fails: 1, first: now, lockedUntil: 0 });
+  else {
+    m.fails++;
+    if (m.fails >= LOGIN_MAX_FAILS) m.lockedUntil = now + LOGIN_WINDOW_MIN * 60000;
+  }
+}
+
+export async function clearLoginFails(email: string): Promise<void> {
+  const pool = dbRaw.pool;
+  if (pool) {
+    await pool.query("DELETE FROM login_attempts WHERE email = $1", [clean(email)]);
+    return;
+  }
+  memFails.delete(clean(email));
+}

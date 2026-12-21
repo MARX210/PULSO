@@ -18,7 +18,12 @@ import {
   bumpPasswordChangeAttempts,
   deletePasswordChange,
   usersWithEmailOptIn,
-  exportUserData
+  exportUserData,
+  claimVisit,
+  claimPendNotif,
+  loginLockSeconds,
+  registerLoginFail,
+  clearLoginFails
 } from "./server/features.js";
 import { computeStats, canMark, daysBetween, shiftDay, saoPauloToday, dayStatus } from "./src/lib/checkinRules.js";
 import {
@@ -107,11 +112,24 @@ const authResponse = (u: UserRecord) => ({ ...publicUser(u), token: sessionFor(u
       if (!email || !password) {
         return res.status(400).json({ error: "E-mail e senha são obrigatórios." });
       }
-      const user = await db.loginUser(String(email), String(password));
+      const cleanEmail = String(email).toLowerCase().trim().slice(0, 255);
+      const lock = await loginLockSeconds(cleanEmail);
+      if (lock > 0) {
+        const min = Math.ceil(lock / 60);
+        return res.status(429).json({ error: `Muitas tentativas. Tente de novo em ${min} min ou use "Esqueci minha senha".`, retryAfter: lock });
+      }
+      let user;
+      try {
+        user = await db.loginUser(cleanEmail, String(password));
+      } catch {
+        await registerLoginFail(cleanEmail);
+        return res.status(401).json({ error: "E-mail ou senha incorretos." });
+      }
+      await clearLoginFails(cleanEmail);
       res.json(authResponse(user));
     } catch (err: any) {
-      console.error(err?.message);
-      res.status(401).json({ error: "E-mail ou senha incorretos." });
+      console.error("[Pulso] login:", err);
+      res.status(500).json({ error: "Não foi possível entrar agora. Tente de novo em instantes." });
     }
   });
 
@@ -206,6 +224,7 @@ const authResponse = (u: UserRecord) => ({ ...publicUser(u), token: sessionFor(u
 
       await db.updateUserProfile(user.email, { password_hash: await hashPassword(String(password)), bump_session: true });
       await db.deletePasswordResets(user.email);
+      await clearLoginFails(user.email); // senha nova libera o login bloqueado
       res.json({ message: "Senha redefinida com sucesso." });
     } catch (err: any) {
       console.error("[Pulso] reset-password:", err);
@@ -297,24 +316,23 @@ app.use("/api", async (req, res, next) => {
   // ─────────────── PERFIL ───────────────
   const isDateStr = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
-  // Get Profile — também registra a "visita" e cria avisos (sumiu 7 dias, dia sem marcar)
+  // Get Profile — também registra a "visita" e cria avisos (sumiu 7 dias, dia sem marcar).
+  // Os avisos usam atualização atômica no banco: chamadas simultâneas não duplicam notificação.
   app.get("/api/users/profile", async (req, res) => {
     try {
       const user = await db.getUserByEmail(req.userEmail);
       if (!user) return res.status(404).json({ error: "Usuário não encontrado." });
-      const now = Date.now();
       const today = saoPauloToday();
-      const updates: any = { last_seen_at: new Date(now).toISOString() };
 
-      if (user.last_seen_at && now - new Date(user.last_seen_at).getTime() >= AWAY_DAYS * 86400000) {
-        const days = Math.floor((now - new Date(user.last_seen_at).getTime()) / 86400000);
+      const awayDays = await claimVisit(user.email, AWAY_DAYS);
+      if (awayDays !== null) {
         const marks = await getCheckins(user.email);
         const stats = computeStats(today, marks, user.checkin_start || null, user.streak_count || 0);
         await addNotification(
           user.email,
           "away",
           "Sentimos sua falta",
-          `Você ficou ${days} dias sem aparecer. Volte com um treino leve hoje — seu recorde de ${stats.best} ${stats.best === 1 ? "dia" : "dias"} continua salvo.`,
+          `Você ficou ${awayDays} dias sem aparecer. Volte com um treino leve hoje — seu recorde de ${stats.best} ${stats.best === 1 ? "dia" : "dias"} continua salvo.`,
           "dashboard"
         );
       }
@@ -322,14 +340,13 @@ app.use("/api", async (req, res, next) => {
       const yesterday = shiftDay(today, -1);
       if (user.pend_notif_date !== yesterday && (!user.checkin_start || user.checkin_start <= yesterday)) {
         const marks = await getCheckins(user.email);
-        if (!marks[yesterday]) {
+        if (!marks[yesterday] && (await claimPendNotif(user.email, yesterday))) {
           await addNotification(user.email, "pend", "Você não marcou ontem", "Treinou, foi folga ou faltou? Marque para não zerar sua sequência.", "calendar");
-          updates.pend_notif_date = yesterday;
         }
       }
 
-      const updated = await db.updateUserProfile(user.email, updates);
-      res.json(publicUser(updated));
+      const updated = await db.getUserByEmail(user.email);
+      res.json(publicUser(updated || user));
     } catch (err: any) {
       console.error(err);
       res.status(500).json({ error: "Erro ao carregar perfil." });
@@ -523,240 +540,215 @@ app.use("/api", async (req, res, next) => {
     }
   });
 
-  // Get all reminders
+  // ─────────────── VALIDAÇÃO COMUM ───────────────
+  const parseId = (v: unknown): number | null => {
+    const n = Number(v);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  };
+  const optDate = (v: unknown): string | undefined => (isDateStr(v) ? v : undefined);
+  const num = (v: unknown, min: number, max: number): number | null => {
+    const n = typeof v === "number" ? v : parseFloat(String(v ?? "").replace(",", "."));
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  };
+  // Peso aceita data com hora ("2026-12-21 10:30" ou "2026-12-21T10:30")
+  const isDateTimeStr = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/.test(v);
+  const txt = (v: unknown, max: number): string => String(v ?? "").trim().slice(0, max);
+  // Erro interno: registra no log, mas não mostra detalhes do banco para o usuário
+  const fail = (res: express.Response, err: unknown, msg: string) => {
+    console.error("[Pulso]", msg, err);
+    res.status(500).json({ error: msg });
+  };
+
+  // ─────────────── LEMBRETES ───────────────
   app.get("/api/reminders", async (req, res) => {
     try {
-      const userEmail = req.userEmail;
-      const reminders = await db.getReminders(userEmail);
-      res.json(reminders);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      res.json(await db.getReminders(req.userEmail));
+    } catch (err) {
+      fail(res, err, "Erro ao carregar lembretes.");
     }
   });
 
-  // Add a reminder
   app.post("/api/reminders", async (req, res) => {
     try {
-      const userEmail = req.userEmail;
-      const { date, text } = req.body;
-      if (!date || !text) {
-        return res.status(400).json({ error: "Missing required fields: date, text" });
-      }
-      const reminder = await db.addReminder(userEmail, date, text);
-      res.status(201).json(reminder);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const { date } = req.body || {};
+      const text = txt(req.body?.text, 200);
+      if (!isDateStr(date) || !text) return res.status(400).json({ error: "Informe uma data válida e o texto do lembrete." });
+      res.status(201).json(await db.addReminder(req.userEmail, date, text));
+    } catch (err) {
+      fail(res, err, "Erro ao criar lembrete.");
     }
   });
 
-  // Complete/toggle a reminder
   app.put("/api/reminders/:id", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      const userEmail = req.userEmail;
-      const { completed } = req.body;
-      if (typeof completed !== "boolean") {
-        return res.status(400).json({ error: "completed must be a boolean" });
-      }
-      const success = await db.completeReminder(id, completed, userEmail);
-      if (success) {
-        res.json({ message: "Reminder updated successfully" });
-      } else {
-        res.status(404).json({ error: "Reminder not found" });
-      }
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const id = parseId(req.params.id);
+      const { completed } = req.body || {};
+      if (!id) return res.status(400).json({ error: "Lembrete inválido." });
+      if (typeof completed !== "boolean") return res.status(400).json({ error: "Valor inválido." });
+      const ok = await db.completeReminder(id, completed, req.userEmail);
+      if (ok) res.json({ message: "Lembrete atualizado." });
+      else res.status(404).json({ error: "Lembrete não encontrado." });
+    } catch (err) {
+      fail(res, err, "Erro ao atualizar lembrete.");
     }
   });
 
-  // Delete a reminder
   app.delete("/api/reminders/:id", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      const userEmail = req.userEmail;
-      const success = await db.deleteReminder(id, userEmail);
-      if (success) {
-        res.json({ message: "Reminder deleted successfully" });
-      } else {
-        res.status(404).json({ error: "Reminder not found" });
-      }
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const id = parseId(req.params.id);
+      if (!id) return res.status(400).json({ error: "Lembrete inválido." });
+      const ok = await db.deleteReminder(id, req.userEmail);
+      if (ok) res.json({ message: "Lembrete removido." });
+      else res.status(404).json({ error: "Lembrete não encontrado." });
+    } catch (err) {
+      fail(res, err, "Erro ao remover lembrete.");
     }
   });
 
-  // Get workouts (optionally filter by date)
+  // ─────────────── TREINOS ───────────────
   app.get("/api/workouts", async (req, res) => {
     try {
-      const date = req.query.date as string | undefined;
-      const userEmail = req.userEmail;
-      const workouts = await db.getWorkouts(userEmail, date);
-      res.json(workouts);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      res.json(await db.getWorkouts(req.userEmail, optDate(req.query.date)));
+    } catch (err) {
+      fail(res, err, "Erro ao carregar treinos.");
     }
   });
 
-  // Add or update a workout with exercises
   app.post("/api/workouts", async (req, res) => {
     try {
-      const userEmail = req.userEmail;
-      const { date, title, notes, exercises } = req.body;
-      if (!date || !title || !Array.isArray(exercises)) {
-        return res.status(400).json({ error: "Missing required fields: date, title, exercises" });
+      const { date, exercises } = req.body || {};
+      const title = txt(req.body?.title, 120);
+      if (!isDateStr(date) || !title || !Array.isArray(exercises)) {
+        return res.status(400).json({ error: "Informe data, nome do treino e exercícios." });
       }
-      const workout = await db.saveWorkout(userEmail, date, title, notes || "", exercises);
-      res.status(201).json(workout);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      if (exercises.length > 50) return res.status(400).json({ error: "Máximo de 50 exercícios por treino." });
+      const clean = [];
+      for (const e of exercises) {
+        const name = txt(e?.exercise_name, 120);
+        const sets = num(e?.sets || 0, 0, 100);
+        const weight = num(e?.weight || 0, 0, 1000);
+        if (!name || sets === null || weight === null) {
+          return res.status(400).json({ error: "Confira nome, séries e carga de cada exercício." });
+        }
+        clean.push({ exercise_name: name, sets: Math.round(sets), reps: txt(e?.reps, 30), weight });
+      }
+      res.status(201).json(await db.saveWorkout(req.userEmail, date, title, txt(req.body?.notes, 2000), clean));
+    } catch (err) {
+      fail(res, err, "Erro ao salvar treino.");
     }
   });
 
-  // Delete a workout
   app.delete("/api/workouts/:id", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      const userEmail = req.userEmail;
-      const success = await db.deleteWorkout(id, userEmail);
-      if (success) {
-        res.json({ message: "Workout deleted successfully" });
-      } else {
-        res.status(404).json({ error: "Workout not found" });
-      }
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const id = parseId(req.params.id);
+      if (!id) return res.status(400).json({ error: "Treino inválido." });
+      const ok = await db.deleteWorkout(id, req.userEmail);
+      if (ok) res.json({ message: "Treino removido." });
+      else res.status(404).json({ error: "Treino não encontrado." });
+    } catch (err) {
+      fail(res, err, "Erro ao remover treino.");
     }
   });
 
-  // Get meals (optionally filter by date)
+  // ─────────────── REFEIÇÕES ───────────────
   app.get("/api/meals", async (req, res) => {
     try {
-      const date = req.query.date as string | undefined;
-      const userEmail = req.userEmail;
-      const meals = await db.getMeals(userEmail, date);
-      res.json(meals);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      res.json(await db.getMeals(req.userEmail, optDate(req.query.date)));
+    } catch (err) {
+      fail(res, err, "Erro ao carregar refeições.");
     }
   });
 
-  // Add meal
   app.post("/api/meals", async (req, res) => {
     try {
-      const userEmail = req.userEmail;
-      const { date, meal_type, description, amount, calories, protein, carbs, fat } = req.body;
-      if (!date || !meal_type || !description || !amount) {
-        return res.status(400).json({ error: "Missing required fields: date, meal_type, description, amount" });
+      const { date } = req.body || {};
+      const mealType = txt(req.body?.meal_type, 40);
+      const description = txt(req.body?.description, 200);
+      const amount = txt(req.body?.amount, 60);
+      if (!isDateStr(date) || !mealType || !description || !amount) {
+        return res.status(400).json({ error: "Informe data, tipo, descrição e quantidade." });
       }
-      const meal = await db.addMeal(
-        userEmail,
-        date,
-        meal_type,
-        description,
-        amount,
-        parseInt(calories) || 0,
-        parseFloat(protein) || 0,
-        parseFloat(carbs) || 0,
-        parseFloat(fat) || 0
-      );
-      res.status(201).json(meal);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const calories = num(req.body?.calories || 0, 0, 20000);
+      const protein = num(req.body?.protein || 0, 0, 2000);
+      const carbs = num(req.body?.carbs || 0, 0, 2000);
+      const fat = num(req.body?.fat || 0, 0, 2000);
+      if (calories === null || protein === null || carbs === null || fat === null) {
+        return res.status(400).json({ error: "Confira os valores de calorias e macros." });
+      }
+      res.status(201).json(await db.addMeal(req.userEmail, date, mealType, description, amount, Math.round(calories), protein, carbs, fat));
+    } catch (err) {
+      fail(res, err, "Erro ao salvar refeição.");
     }
   });
 
-  // Delete meal
   app.delete("/api/meals/:id", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      const userEmail = req.userEmail;
-      const success = await db.deleteMeal(id, userEmail);
-      if (success) {
-        res.json({ message: "Meal deleted successfully" });
-      } else {
-        res.status(404).json({ error: "Meal not found" });
-      }
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const id = parseId(req.params.id);
+      if (!id) return res.status(400).json({ error: "Refeição inválida." });
+      const ok = await db.deleteMeal(id, req.userEmail);
+      if (ok) res.json({ message: "Refeição removida." });
+      else res.status(404).json({ error: "Refeição não encontrada." });
+    } catch (err) {
+      fail(res, err, "Erro ao remover refeição.");
     }
   });
 
-  // Get weight logs
+  // ─────────────── PESO ───────────────
   app.get("/api/weight", async (req, res) => {
     try {
-      const userEmail = req.userEmail;
-      const logs = await db.getWeightLogs(userEmail);
-      res.json(logs);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      res.json(await db.getWeightLogs(req.userEmail));
+    } catch (err) {
+      fail(res, err, "Erro ao carregar pesos.");
     }
   });
 
-  // Add/Update weight log
   app.post("/api/weight", async (req, res) => {
     try {
-      const userEmail = req.userEmail;
-      const { date, weight } = req.body;
-      if (!date || weight === undefined) {
-        return res.status(400).json({ error: "Missing required fields: date, weight" });
-      }
-      const log = await db.addWeightLog(userEmail, date, parseFloat(weight));
-      res.status(201).json(log);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const { date } = req.body || {};
+      const weight = num(req.body?.weight, 20, 400);
+      if (!isDateTimeStr(date) || weight === null) return res.status(400).json({ error: "Informe uma data válida e um peso entre 20 e 400 kg." });
+      res.status(201).json(await db.addWeightLog(req.userEmail, date, weight));
+    } catch (err) {
+      fail(res, err, "Erro ao salvar peso.");
     }
   });
 
-  // Update specific weight log
   app.put("/api/weight/:id", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      const userEmail = req.userEmail;
-      const { date, weight } = req.body;
-      if (!date || weight === undefined) {
-        return res.status(400).json({ error: "Missing required fields: date, weight" });
+      const id = parseId(req.params.id);
+      const { date } = req.body || {};
+      const weight = num(req.body?.weight, 20, 400);
+      if (!id) return res.status(400).json({ error: "Registro inválido." });
+      if (!isDateTimeStr(date) || weight === null) return res.status(400).json({ error: "Informe uma data válida e um peso entre 20 e 400 kg." });
+      try {
+        res.json(await db.updateWeightLog(id, date, weight, req.userEmail));
+      } catch (e: any) {
+        if (/não encontrado|not found/i.test(e?.message || "")) return res.status(404).json({ error: "Registro de peso não encontrado." });
+        throw e;
       }
-      const log = await db.updateWeightLog(id, date, parseFloat(weight), userEmail);
-      res.json(log);
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+    } catch (err) {
+      fail(res, err, "Erro ao atualizar peso.");
     }
   });
 
-  // Delete specific weight log
   app.delete("/api/weight/:id", async (req, res) => {
     try {
-      const id = parseInt(req.params.id);
-      const userEmail = req.userEmail;
-      const success = await db.deleteWeightLog(id, userEmail);
-      if (success) {
-        res.json({ message: "Weight log deleted successfully" });
-      } else {
-        res.status(404).json({ error: "Weight log not found" });
-      }
-    } catch (err: any) {
-      console.error(err);
-      res.status(500).json({ error: err.message });
+      const id = parseId(req.params.id);
+      if (!id) return res.status(400).json({ error: "Registro inválido." });
+      const ok = await db.deleteWeightLog(id, req.userEmail);
+      if (ok) res.json({ message: "Peso removido." });
+      else res.status(404).json({ error: "Registro de peso não encontrado." });
+    } catch (err) {
+      fail(res, err, "Erro ao remover peso.");
     }
   });
 
 // Global Express error handler returning JSON
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error("[Pulso Server Error]:", err);
-  res.status(500).json({ error: err?.message || "Erro interno do servidor." });
+  if (err?.type === "entity.parse.failed") return res.status(400).json({ error: "Dados inválidos." });
+  if (err?.type === "entity.too.large") return res.status(413).json({ error: "Envio grande demais." });
+  res.status(500).json({ error: "Erro interno do servidor." });
 });
 
 // Vite integration & Static serving

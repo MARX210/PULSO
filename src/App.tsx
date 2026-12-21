@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import MotionBackground from "./components/MotionBackground";
 import CalendarSection from "./components/CalendarSection";
 import DashboardView from "./components/DashboardView";
@@ -58,6 +58,10 @@ export default function App() {
   const [checkinStart, setCheckinStart] = useState<string | null>(null);
   const [legacyBest, setLegacyBest] = useState(0);
   const [todayStr, setTodayStr] = useState<string>(() => localDateStr());
+  // Só vira true quando perfil + check-ins chegaram do servidor (evita mostrar avisos com dados vazios)
+  const [dataLoaded, setDataLoaded] = useState(false);
+  const loadingRef = useRef<Promise<void> | null>(null);
+  const retryRef = useRef(0);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [emailOptIn, setEmailOptIn] = useState(false);
@@ -127,6 +131,8 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authShowPassword, setAuthShowPassword] = useState(false);
+  const [authPasswordConfirm, setAuthPasswordConfirm] = useState("");
+  const [authShowConfirm, setAuthShowConfirm] = useState(false);
   const [authNameInput, setAuthNameInput] = useState("");
   const [authBirthDateInput, setAuthBirthDateInput] = useState("");
   const [authHeightInput, setAuthHeightInput] = useState("");
@@ -140,58 +146,78 @@ export default function App() {
   // Toast notifications
   const [toastText, setToastText] = useState("");
   const [showToast, setShowToast] = useState(false);
-  let toastTimer: any = null;
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToastNotification = (text: string) => {
     setToastText(text);
     setShowToast(true);
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => {
       setShowToast(false);
     }, 3400);
   };
 
-  // Load backend data on startup
-  const fetchAllData = async (userEmailOverride?: string) => {
-    if (!getToken()) return;
-    try {
-      const savedEmail = userEmailOverride || profileEmail || localStorage.getItem("pulso_profile_email");
-      const emailParam = savedEmail ? `?userEmail=${encodeURIComponent(savedEmail)}` : "";
+  // Carrega tudo do servidor de uma vez (em paralelo). Se já estiver carregando, reaproveita a mesma carga.
+  const fetchAllData = (): Promise<void> => {
+    if (!getToken()) return Promise.resolve();
+    if (loadingRef.current) return loadingRef.current;
+    const job = (async () => {
+      const getJson = async (url: string) => {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(`${url} → ${r.status}`);
+        return r.json();
+      };
+      // Essenciais: sem eles o painel não pode mostrar avisos de check-in
+      const [profileRes, checkinsRes] = await Promise.allSettled([getJson("/api/users/profile"), getJson("/api/checkins")]);
+      // Complementares: se algum falhar, o resto da tela continua funcionando
+      const [notifRes, remRes, wkRes, mlRes, wtRes] = await Promise.allSettled([
+        getJson("/api/notifications"),
+        getJson("/api/reminders"),
+        getJson("/api/workouts"),
+        getJson("/api/meals"),
+        getJson("/api/weight")
+      ]);
+      if (!getToken()) return; // saiu da conta enquanto carregava
 
-      if (savedEmail) {
-        const rProfile = await fetch("/api/users/profile");
-        if (rProfile.ok) {
-          const u = await rProfile.json();
-          applyProfile(u);
-        }
+      if (profileRes.status === "fulfilled") applyProfile(profileRes.value);
+      if (checkinsRes.status === "fulfilled") setMarks(checkinsRes.value || {});
+      if (notifRes.status === "fulfilled") setNotifications(notifRes.value);
+      if (remRes.status === "fulfilled") setReminders(remRes.value);
+      if (wkRes.status === "fulfilled") setWorkouts(wkRes.value);
+      if (mlRes.status === "fulfilled") setMeals(mlRes.value);
+      if (wtRes.status === "fulfilled") setWeightLogs(wtRes.value);
+
+      const failed = [profileRes, checkinsRes, notifRes, remRes, wkRes, mlRes, wtRes].filter((x) => x.status === "rejected");
+      failed.forEach((f) => console.error("[Pulso] falha ao carregar:", (f as PromiseRejectedResult).reason));
+
+      if (profileRes.status === "fulfilled" && checkinsRes.status === "fulfilled") {
+        retryRef.current = 0;
+        setDataLoaded(true);
+      } else if (retryRef.current < 3) {
+        retryRef.current++;
+        showToastNotification("Não foi possível carregar seus dados. Tentando de novo…");
+        setTimeout(() => fetchAllData(), 3000 * retryRef.current);
+      } else {
+        retryRef.current = 0;
+        showToastNotification("Sem conexão com o servidor. Feche e abra o app de novo.");
       }
-
-      const rCk = await fetch("/api/checkins");
-      if (rCk.ok) setMarks(await rCk.json());
-      await loadNotifications();
-
-      const rRem = await fetch(`/api/reminders${emailParam}`);
-      if (rRem.ok) setReminders(await rRem.json());
-
-      const rWk = await fetch(`/api/workouts${emailParam}`);
-      if (rWk.ok) setWorkouts(await rWk.json());
-
-      const rMl = await fetch(`/api/meals${emailParam}`);
-      if (rMl.ok) setMeals(await rMl.json());
-
-      const rWt = await fetch(`/api/weight${emailParam}`);
-      if (rWt.ok) setWeightLogs(await rWt.json());
-    } catch (err) {
-      console.error("Error loading full-stack database from express server:", err);
-    }
+    })().finally(() => {
+      loadingRef.current = null;
+    });
+    loadingRef.current = job;
+    return job;
   };
 
   useEffect(() => {
+    if (!isLoggedIn) {
+      setDataLoaded(false);
+      return;
+    }
     fetchAllData();
     if (typeof window !== "undefined" && window.innerWidth >= 1024) {
       setSidebarOpen(true);
     }
-  }, [isLoggedIn, profileEmail]);
+  }, [isLoggedIn]);
 
   // Helper to ensure we always have the active logged-in email
   const getActiveUserEmail = () => profileEmail || localStorage.getItem("pulso_profile_email") || "";
@@ -209,6 +235,9 @@ export default function App() {
         const newRem = await res.json();
         setReminders([...reminders, newRem]);
         showToastNotification(`Lembrete criado: "${text}" para dia ${date.split("-")[2]}.`);
+      } else {
+        const d = await res.json().catch(() => ({}));
+        showToastNotification(d.error || "Erro ao criar lembrete.");
       }
     } catch (err) {
       console.error(err);
@@ -258,7 +287,10 @@ export default function App() {
         const saved = await res.json();
         const filtered = workouts.filter(w => w.date !== date);
         setWorkouts([...filtered, saved]);
-        showToastNotification(`Treino de ${title} gravado no banco.`);
+        showToastNotification(`Treino "${title}" salvo.`);
+      } else {
+        const d = await res.json().catch(() => ({}));
+        showToastNotification(d.error || "Erro ao salvar treino.");
       }
     } catch (err) {
       console.error(err);
@@ -300,6 +332,9 @@ export default function App() {
         const newMeal = await res.json();
         setMeals([...meals, newMeal]);
         showToastNotification(`${type} adicionado: +${calories} kcal.`);
+      } else {
+        const d = await res.json().catch(() => ({}));
+        showToastNotification(d.error || "Erro ao adicionar refeição.");
       }
     } catch (err) {
       console.error(err);
@@ -342,6 +377,9 @@ export default function App() {
         const updated = [...filtered, newLog].sort((a, b) => a.date.localeCompare(b.date));
         setWeightLogs(updated);
         showToastNotification(`Peso de ${weight} kg gravado para o histórico.`);
+      } else {
+        const d = await res.json().catch(() => ({}));
+        showToastNotification(d.error || "Erro ao salvar o peso.");
       }
     } catch (err) {
       console.error(err);
@@ -361,6 +399,9 @@ export default function App() {
         const updated = weightLogs.map(w => w.id === id ? updatedLog : w).sort((a, b) => a.date.localeCompare(b.date));
         setWeightLogs(updated);
         showToastNotification("Registro de peso atualizado.");
+      } else {
+        const d = await res.json().catch(() => ({}));
+        showToastNotification(d.error || "Erro ao atualizar o peso.");
       }
     } catch (err) {
       console.error(err);
@@ -386,6 +427,11 @@ export default function App() {
 
   // Marca treino / folga / faltei (ou limpa) em hoje ou nos 2 dias anteriores
   const handleSetDay = async (date: string, status: DayMark | null) => {
+    // Nunca salva por cima de uma marcação que ainda não carregou
+    if (!dataLoaded) {
+      showToastNotification("Aguarde, carregando seus dados…");
+      return;
+    }
     const today = localDateStr();
     setTodayStr(today);
     const prev = marks;
@@ -551,6 +597,7 @@ export default function App() {
     // Reset auth input fields
     setAuthEmail("");
     setAuthPassword("");
+    setAuthPasswordConfirm("");
     setAuthNameInput("");
     setAuthBirthDateInput("");
     setAuthHeightInput("");
@@ -606,6 +653,7 @@ export default function App() {
     // Reset auth input fields
     setAuthEmail("");
     setAuthPassword("");
+    setAuthPasswordConfirm("");
     setAuthNameInput("");
     setAuthBirthDateInput("");
     setAuthHeightInput("");
@@ -625,6 +673,10 @@ export default function App() {
 
       if (!authAcceptTerms) {
         showToastNotification("Para criar a conta, aceite os Termos de uso e a Política de privacidade.");
+        return;
+      }
+      if (authPassword !== authPasswordConfirm) {
+        showToastNotification("As senhas não são iguais. Digite a mesma senha nos dois campos.");
         return;
       }
       if (authPassword.length < 6) {
@@ -691,7 +743,7 @@ export default function App() {
           localStorage.setItem("pulso_logged_in", "true");
           setIsLoggedIn(true);
 
-          fetchAllData(data.email);
+          // (os dados carregam sozinhos quando isLoggedIn vira true)
 
           // Prompt user immediately to set their trajectory & weights
           setShowOnboardingModal(true);
@@ -750,8 +802,6 @@ export default function App() {
           localStorage.setItem("pulso_profile_height", (data.height || 175).toString());
           localStorage.setItem("pulso_logged_in", "true");
           setIsLoggedIn(true);
-
-          fetchAllData(data.email);
 
           showToastNotification(`Bem-vindo de volta, ${data.name}!`);
         } else {
@@ -931,6 +981,36 @@ export default function App() {
                     password={authPassword} 
                     birthDate={authBirthDateInput} 
                   />
+                )}
+                {authMode === "signup" && (
+                  <div className="mt-3">
+                    <label className="text-[10px] font-bold text-muted block mb-1">Repetir senha</label>
+                    <div className="relative">
+                      <input
+                        type={authShowConfirm ? "text" : "password"}
+                        placeholder="••••••••"
+                        value={authPasswordConfirm}
+                        onChange={(e) => setAuthPasswordConfirm(e.target.value)}
+                        autoComplete="new-password"
+                        className={`w-full bg-black/25 border rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-lime pr-10 ${
+                          authPasswordConfirm && authPasswordConfirm !== authPassword ? "border-[#FF3E3E]" : "border-line"
+                        }`}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setAuthShowConfirm(!authShowConfirm)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-white transition cursor-pointer p-1"
+                        title={authShowConfirm ? "Ocultar senha" : "Mostrar senha"}
+                        aria-label={authShowConfirm ? "Ocultar senha" : "Mostrar senha"}
+                      >
+                        {authShowConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {authPasswordConfirm && authPasswordConfirm !== authPassword && (
+                      <p className="text-[#FF3E3E] text-[10px] font-mono mt-1">As senhas não são iguais.</p>
+                    )}
+                  </div>
                 )}
                 {authMode === "login" && (
                   <div className="flex justify-end">
@@ -1231,6 +1311,7 @@ export default function App() {
                 today={todayStr}
                 stats={stats}
                 onSetDay={handleSetDay}
+                loading={!dataLoaded}
                 onNavigate={(v) => setActiveView(v)}
                 targetWeight={targetWeight}
                 onUpdateTargetWeight={handleUpdateTargetWeight}
@@ -1254,6 +1335,7 @@ export default function App() {
                 checkinStart={checkinStart}
                 today={todayStr}
                 onSetDay={handleSetDay}
+                loading={!dataLoaded}
               />
             )}
 

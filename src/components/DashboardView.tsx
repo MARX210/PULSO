@@ -17,6 +17,8 @@ interface DashboardViewProps {
   onNavigate: (view: string) => void;
   targetWeight: number;
   onUpdateTargetWeight: (weight: number) => void;
+  /** true enquanto os dados do servidor ainda não chegaram */
+  loading?: boolean;
 }
 
 export default function DashboardView({
@@ -32,7 +34,8 @@ export default function DashboardView({
   onSetDay,
   onNavigate,
   targetWeight,
-  onUpdateTargetWeight
+  onUpdateTargetWeight,
+  loading = false
 }: DashboardViewProps) {
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [goalInput, setGoalInput] = useState(targetWeight.toString());
@@ -128,8 +131,17 @@ export default function DashboardView({
         </div>
       )}
 
-      {/* AVISO DE CHECK-IN */}
-      {oldestPending ? (
+      {/* AVISO DE CHECK-IN — só depois que as marcações reais chegarem do servidor */}
+      {loading ? (
+        <div className="border-2 border-white/10 p-4 flex gap-3 items-center animate-pulse" aria-busy="true">
+          <span className="w-9 h-9 flex-none bg-white/10" />
+          <div className="flex-1 space-y-2">
+            <div className="h-3 bg-white/10 w-2/3" />
+            <div className="h-3 bg-white/10 w-1/2" />
+          </div>
+          <span className="sr-only">Carregando seus dados…</span>
+        </div>
+      ) : oldestPending ? (
         <div className="border-2 border-[#FFC83D] bg-[#FFC83D]/5 p-4 flex gap-3 items-start">
           <span className="w-9 h-9 flex-none bg-[#FFC83D] text-black font-black flex items-center justify-center">?</span>
           <div className="flex-1">
@@ -137,7 +149,9 @@ export default function DashboardView({
               Você não marcou {oldestPending === shiftDay(today, -1) ? "ontem" : new Date(oldestPending + "T12:00").toLocaleDateString("pt-BR", { weekday: "long" })}
             </b>
             <span className="text-[#cfcfcf] text-[13px] block mt-0.5">
-              Treinou, foi folga ou faltou? Sem marcar, sua sequência de {stats.streak} {stats.streak === 1 ? "dia" : "dias"} zera.
+              Treinou, foi folga ou faltou? {stats.streak > 0
+                ? `Sem marcar, sua sequência de ${stats.streak} ${stats.streak === 1 ? "dia" : "dias"} zera.`
+                : "Marque para manter seu histórico em dia."}
             </span>
             <div className="flex flex-wrap gap-2 mt-3">
               <button onClick={() => onSetDay(oldestPending, "t")} className="flex-1 min-w-[80px] min-h-11 bg-[#00FF41] text-black font-mono font-extrabold text-[11px] uppercase">Treinei</button>
@@ -192,10 +206,10 @@ export default function DashboardView({
           <div className="text-left md:text-right">
             <small className="font-mono text-[9px] uppercase tracking-widest text-[#00FF41] font-bold">PRÓXIMA SESSÃO</small>
             <b className="text-white text-md block uppercase font-black italic tracking-wide mt-1">
-              {todayWorkout ? todayWorkout.title : "Nenhum treino planejado"}
+              {loading ? "Carregando…" : todayWorkout ? todayWorkout.title : "Nenhum treino planejado"}
             </b>
             <span className="text-[11px] text-muted block font-mono mt-0.5">
-              {todayWorkout ? "HOJE · " + todayWorkout.exercises.length + " EXERCÍCIOS" : "CLIQUE EM CALENDÁRIO PARA PLANEJAR"}
+              {loading ? "\u00a0" : todayWorkout ? "HOJE · " + todayWorkout.exercises.length + (todayWorkout.exercises.length === 1 ? " EXERCÍCIO" : " EXERCÍCIOS") : "CLIQUE EM CALENDÁRIO PARA PLANEJAR"}
             </span>
           </div>
         </div>
@@ -211,7 +225,7 @@ export default function DashboardView({
               <h2 className="text-white font-black uppercase italic tracking-wider text-xs">HOJE</h2>
               <p className="text-muted text-[11px] font-mono mt-1 uppercase">{new Date(today + "T12:00").toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" })}</p>
             </div>
-            <span className="font-mono text-[10px] uppercase text-[#00FF41] font-bold">{stats.streak} {stats.streak === 1 ? "dia" : "dias"} 🔥</span>
+            <span className="font-mono text-[10px] uppercase text-[#00FF41] font-bold">{loading ? "—" : `${stats.streak} ${stats.streak === 1 ? "dia" : "dias"} 🔥`}</span>
           </div>
           <b className="text-white text-sm uppercase">
             {todayMark === "t" ? "Treino de hoje feito." : todayMark === "f" ? "Hoje é folga." : todayMark === "x" ? "Hoje ficou de fora." : "Como foi hoje?"}
@@ -225,7 +239,13 @@ export default function DashboardView({
               ? "Acontece. Amanhã é um novo começo."
               : "Marque treino, folga ou falta — você decide o seu ritmo."}
           </p>
-          {todayMark ? (
+          {loading ? (
+            <div className="grid grid-cols-2 gap-2 mt-3 animate-pulse" aria-busy="true">
+              <div className="col-span-2 min-h-12 bg-white/10" />
+              <div className="min-h-12 bg-white/5" />
+              <div className="min-h-12 bg-white/5" />
+            </div>
+          ) : todayMark ? (
             <>
               <div
                 className={`mt-3 min-h-12 flex items-center justify-center font-mono font-extrabold text-xs uppercase tracking-wider border ${
@@ -264,6 +284,14 @@ export default function DashboardView({
           </div>
           <div className="grid grid-cols-7 gap-1.5">
             {weekDays.map((d) => {
+              if (loading) {
+                return (
+                  <div key={d.k} className="text-center">
+                    <div className="aspect-square border border-line bg-white/5 animate-pulse" />
+                    <small className="text-[9px] font-mono text-muted font-bold">{d.label}</small>
+                  </div>
+                );
+              }
               const cls: Record<string, string> = {
                 done: "bg-[#00FF41] border-[#00FF41] text-black",
                 rest: "bg-[#5AB0FF]/15 border-[#5AB0FF] text-[#5AB0FF]",
@@ -290,7 +318,7 @@ export default function DashboardView({
               ["Faltas", weekCount.x, "#FF3E3E"]
             ].map(([l, n, c]) => (
               <div key={l as string} className="border border-line p-2 text-center">
-                <b className="block text-2xl font-black italic leading-tight" style={{ color: c as string }}>{n}</b>
+                <b className="block text-2xl font-black italic leading-tight" style={{ color: c as string }}>{loading ? "—" : n}</b>
                 <small className="text-[9px] font-mono text-muted uppercase font-bold">{l}</small>
               </div>
             ))}
@@ -306,16 +334,16 @@ export default function DashboardView({
           <div className="grid grid-cols-2 gap-2">
             <div className="border border-line p-3">
               <small className="text-[9px] font-mono text-muted uppercase font-bold block">Dias seguidos</small>
-              <b className="text-3xl font-black italic text-[#00FF41]">{String(stats.streak).padStart(2, "0")}</b> <span className="text-xs text-white">{stats.streak === 1 ? "dia" : "dias"}</span>
+              <b className="text-3xl font-black italic text-[#00FF41]">{loading ? "—" : String(stats.streak).padStart(2, "0")}</b> <span className="text-xs text-white">{loading ? "" : stats.streak === 1 ? "dia" : "dias"}</span>
             </div>
             <div className="border border-line p-3">
               <small className="text-[9px] font-mono text-muted uppercase font-bold block">Recorde</small>
-              <b className="text-3xl font-black italic text-[#00FF41]">{String(stats.best).padStart(2, "0")}</b> <span className="text-xs text-white">{stats.best === 1 ? "dia" : "dias"}</span>
+              <b className="text-3xl font-black italic text-[#00FF41]">{loading ? "—" : String(stats.best).padStart(2, "0")}</b> <span className="text-xs text-white">{loading ? "" : stats.best === 1 ? "dia" : "dias"}</span>
             </div>
           </div>
           <div className="mt-3 p-3 border border-[#00FF41]/30 bg-gradient-to-r from-[#00FF41]/10 to-transparent">
             <b className="text-white text-sm italic uppercase block">
-              {stats.weeksRow ? stats.weeksRow === 1 ? "1 semana ativa 🔥" : `${stats.weeksRow} semanas ativas seguidas 🔥` : "Treine esta semana para acender"}
+              {loading ? "Carregando…" : stats.weeksRow ? stats.weeksRow === 1 ? "1 semana ativa 🔥" : `${stats.weeksRow} semanas ativas seguidas 🔥` : "Treine esta semana para acender"}
             </b>
             <div className="flex flex-wrap gap-1 mt-2">
               {Array.from({ length: Math.min(stats.weeksRow, 10) }).map((_, i) => (
@@ -514,7 +542,7 @@ export default function DashboardView({
               <h2 className="text-white font-black uppercase italic tracking-wider text-xs">CONQUISTAS</h2>
               <p className="text-muted text-[11px] font-mono mt-1 uppercase">Tudo fica salvo e vai somando</p>
             </div>
-            <span className="font-mono text-[10px] uppercase text-[#00FF41] font-bold">{medalsGot}/{stats.medals.length} medalhas</span>
+            <span className="font-mono text-[10px] uppercase text-[#00FF41] font-bold">{loading ? "—" : `${medalsGot}/${stats.medals.length} medalhas`}</span>
           </div>
           <div className="grid grid-cols-3 gap-2 mb-4">
             {[
@@ -523,7 +551,7 @@ export default function DashboardView({
               ["Semanas ativas", stats.weeksTotal, "#fff"]
             ].map(([l, n, c]) => (
               <div key={l as string} className="border border-line p-2 text-center">
-                <b className="block text-2xl font-black italic" style={{ color: c as string }}>{n}</b>
+                <b className="block text-2xl font-black italic" style={{ color: c as string }}>{loading ? "—" : n}</b>
                 <small className="text-[9px] font-mono text-muted uppercase font-bold">{l}</small>
               </div>
             ))}
@@ -531,7 +559,7 @@ export default function DashboardView({
           <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
             {stats.medals.map((m) => (
               <div key={m.id} className="flex-none w-[90px] text-center snap-start">
-                <svg viewBox="0 0 72 80" className={`w-[70px] h-[78px] mx-auto mb-1 ${m.unlocked ? "" : "grayscale opacity-25"}`} aria-hidden="true">
+                <svg viewBox="0 0 72 80" className={`w-[70px] h-[78px] mx-auto mb-1 ${loading ? "opacity-10 animate-pulse" : m.unlocked ? "" : "grayscale opacity-25"}`} aria-hidden="true">
                   <defs>
                     <linearGradient id={`mg-${m.id}`} x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0" stopColor={m.color} />
@@ -545,7 +573,7 @@ export default function DashboardView({
                   </text>
                 </svg>
                 <span className={`block text-[11px] leading-tight ${m.unlocked ? "text-white" : "text-muted"}`}>{m.name}</span>
-                <small className="text-[9px] font-mono text-muted">{m.unlocked ? "CONQUISTADA" : "BLOQUEADA"}</small>
+                <small className="text-[9px] font-mono text-muted">{loading ? "\u00a0" : m.unlocked ? "CONQUISTADA" : "BLOQUEADA"}</small>
               </div>
             ))}
           </div>
