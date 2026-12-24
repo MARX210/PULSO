@@ -219,6 +219,15 @@ export default function App() {
     }
   }, [isLoggedIn]);
 
+  // Puxar para atualizar (public/ptr.js): busca os dados e continua na mesma tela
+  useEffect(() => {
+    (window as any).ptrApp = {
+      seguro: true,
+      atualizar: () => (isLoggedIn && getToken() ? fetchAllData() : false)
+    };
+    return () => { delete (window as any).ptrApp; };
+  });
+
   // Helper to ensure we always have the active logged-in email
   const getActiveUserEmail = () => profileEmail || localStorage.getItem("pulso_profile_email") || "";
 
